@@ -1,0 +1,13 @@
+flask
+python-dotenv
+httpx
+langchain-community
+langchain-huggingface
+langchain-text-splitters
+langchain-core
+faiss-cpu
+pymupdf
+python-pptx
+docx2txt
+Pillow
+graphviz

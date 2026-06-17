@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SUPRABOT - Enterprise Assistant</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <div class="logo-container">
+                <i class="fas fa-robot logo-icon"></i>
+                <div>
+                    <h1 class="logo">SUPRABOT</h1>
+                    <span class="subtitle">Enterprise Knowledge Assistant</span>
+                </div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="status-indicator" id="statusIndicator">
+                <span class="status-dot"></span>
+                <span class="status-text" id="statusText">Initializing...</span>
+            </div>
+            <button class="mode-btn" id="modeBtn" onclick="toggleMode()">
+                <i class="fas fa-shield"></i> Enterprise
+            </button>
+            <button class="btn btn-icon" onclick="openDocHub()" title="Document Manager">
+                <i class="fas fa-folder-open"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+        <!-- Scope Bar -->
+        <div class="scope-bar" id="scopeBar">
+            <i class="fas fa-filter"></i>
+            <span id="scopeText">Scope: All Documents</span>
+            <button class="btn-icon-small" id="resetScopeBtn" onclick="resetScope()" style="display:none" title="Reset scope">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+
+        <!-- Chat Area -->
+        <div class="chat-area" id="chatArea">
+            <div class="welcome-screen" id="welcomeScreen">
+                <div class="welcome-content">
+                    <i class="fas fa-sparkles welcome-icon"></i>
+                    <h2>Enterprise Intelligence Engine</h2>
+                    <p>Ask questions about your organization's documents, fetch diagrams, or generate architecture modifications.</p>
+                    <div class="features">
+                        <div class="feature-card">
+                            <i class="fas fa-lock"></i>
+                            <div>Secure Document RAG</div>
+                        </div>
+                        <div class="feature-card">
+                            <i class="fas fa-eye"></i>
+                            <div>Vision-Powered Analysis</div>
+                        </div>
+                        <div class="feature-card">
+                            <i class="fas fa-diagram-project"></i>
+                            <div>Diagram Generation</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="messages" id="messages"></div>
+        </div>
+
+        <!-- Input Area -->
+        <div class="input-area">
+            <textarea id="userInput" placeholder="Ask a question... (Press Enter to send, Shift+Enter for new line)"
+                      autocomplete="off"></textarea>
+            <button class="send-btn" id="sendBtn" onclick="sendMessage()" title="Send message (Enter)">
+                <i class="fas fa-paper-plane"></i>
+            </button>
+        </div>
+    </main>
+
+    <!-- Document Hub Modal -->
+    <div class="modal" id="docModal" style="display:none">
+        <div class="modal-overlay" onclick="closeDocHub()"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2><i class="fas fa-folder-open"></i> Document Manager</h2>
+                <button class="btn-icon-small" onclick="closeDocHub()" title="Close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="dept-selector-group">
+                    <label for="deptSelect">Department</label>
+                    <select id="deptSelect" onchange="loadFiles()">
+                        <option value="AI">AI & Machine Learning</option>
+                        <option value="Electronics">Electronics</option>
+                        <option value="Mechanical">Mechanical Engineering</option>
+                        <option value="General">General</option>
+                    </select>
+                </div>
+                <div class="upload-area">
+                    <input type="file" id="fileInput" accept=".pdf,.pptx,.docx,.txt,.md,.json,.csv" style="display:none">
+                    <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+                        <i class="fas fa-cloud-upload-alt"></i> Upload Document
+                    </button>
+                    <button class="btn btn-secondary" onclick="lockScope()">
+                        <i class="fas fa-lock"></i> Lock Scope
+                    </button>
+                </div>
+                <div class="file-list" id="fileList"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
