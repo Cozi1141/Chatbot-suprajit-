@@ -107,7 +107,7 @@ def call_vision_sync(image_bytes: bytes, prompt: str, max_tokens: int = 400):
 
 
 def generate_image(prompt: str, seed: int = 0) -> str:
-    """Generate an image using local Stable Diffusion or PIL rendering.
+    """Generate a real image using Stable Diffusion XL (like DALL-E/ChatGPT).
 
     Args:
         prompt: Detailed description of the image to generate
@@ -116,26 +116,91 @@ def generate_image(prompt: str, seed: int = 0) -> str:
     Returns:
         Path to saved generated image
     """
-    # Try local Stable Diffusion first
     try:
-        from diffusers import DiffusionPipeline
+        from diffusers import StableDiffusionXLPipeline
         import torch
 
-        print("Loading Stable Diffusion model...")
-        pipe = DiffusionPipeline.from_pretrained(
-            "stabilityai/stable-diffusion-3-medium",
-            torch_dtype=torch.float16,
+        print(f"\n🎨 Generating image from prompt...")
+        print(f"📝 Prompt: {prompt[:100]}...")
+
+        # Load Stable Diffusion XL (best quality)
+        print("Loading Stable Diffusion XL model (this may take a moment on first run)...")
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"Using device: {device}")
+
+        pipe = StableDiffusionXLPipeline.from_pretrained(
+            "stabilityai/stable-diffusion-xl-base-1.0",
+            torch_dtype=torch.float32 if device == "cpu" else torch.float16,
             use_safetensors=True,
-            device_map="auto"
         )
 
-        print(f"Generating image: {prompt[:50]}...")
+        if device == "cuda":
+            pipe = pipe.to("cuda")
+        else:
+            # Enable CPU optimization
+            pipe.enable_attention_slicing()
+
+        print("✨ Running inference (30-50 steps)...")
+
+        # Generate image
         image = pipe(
             prompt=prompt,
-            height=1024,
-            width=1024,
-            num_inference_steps=50,
-            guidance_scale=10.0,
+            height=768,
+            width=768,
+            num_inference_steps=30,
+            guidance_scale=7.5,
+            generator=torch.Generator(device=device).manual_seed(seed)
+        ).images[0]
+
+        # Save image
+        os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
+        import time
+        timestamp = int(time.time() * 1000)
+        output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
+        image.save(output_path)
+
+        print(f"✅ Image generated successfully!")
+        print(f"📁 Saved to: {output_path}")
+        return output_path
+
+    except RuntimeError as e:
+        if "CUDA" in str(e) or "GPU" in str(e):
+            print(f"⚠️  GPU error, trying CPU mode...")
+            return _generate_image_cpu(prompt, seed)
+        else:
+            print(f"❌ Generation error: {e}")
+            return None
+    except Exception as e:
+        print(f"❌ Stable Diffusion error: {e}")
+        print("Trying CPU-based generation...")
+        return _generate_image_cpu(prompt, seed)
+
+
+def _generate_image_cpu(prompt: str, seed: int = 0) -> str:
+    """Generate image on CPU using Stable Diffusion."""
+    try:
+        from diffusers import StableDiffusionPipeline
+        import torch
+
+        print("Loading Stable Diffusion (base model for CPU)...")
+        pipe = StableDiffusionPipeline.from_pretrained(
+            "runwayml/stable-diffusion-v1-5",
+            torch_dtype=torch.float32,
+            safety_checker=None,  # Disable for faster generation on CPU
+            requires_safety_checker=False,
+        )
+
+        pipe.enable_attention_slicing()  # CPU optimization
+
+        print(f"🎨 Generating image (CPU mode, ~2-3 minutes)...")
+
+        image = pipe(
+            prompt=prompt,
+            height=512,
+            width=512,
+            num_inference_steps=20,  # Fewer steps for CPU
+            guidance_scale=7.5,
             generator=torch.Generator().manual_seed(seed)
         ).images[0]
 
@@ -146,71 +211,12 @@ def generate_image(prompt: str, seed: int = 0) -> str:
         output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
         image.save(output_path)
 
+        print(f"✅ Image generated successfully on CPU!")
+        print(f"📁 Saved to: {output_path}")
         return output_path
 
     except Exception as e:
-        print(f"Stable Diffusion failed: {e}")
-        # Fallback to PIL-based image generation
-        return _generate_image_pil(prompt)
-
-
-def _generate_image_pil(prompt: str) -> str:
-    """Fallback: Generate a professional technical document image using PIL."""
-    from PIL import Image, ImageDraw, ImageFont
-    import textwrap
-
-    try:
-        # Create a professional white background
-        width, height = 1024, 1024
-        img = Image.new('RGB', (width, height), color=(240, 245, 250))
-        draw = ImageDraw.Draw(img)
-
-        # Try to load fonts
-        try:
-            title_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 48)
-            header_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 32)
-            text_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 20)
-            small_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 16)
-        except:
-            title_font = header_font = text_font = small_font = ImageFont.load_default()
-
-        y_pos = 60
-
-        # Parse prompt to extract title and content
-        lines = prompt.split('\n')
-        title = lines[0][:60] if lines else "Generated Technical Document"
-
-        # Draw title
-        draw.rectangle([(40, 30), (width-40, 100)], fill=(31, 113, 244), outline=(31, 113, 244))
-        draw.text((60, 45), title, font=title_font, fill=(255, 255, 255))
-        y_pos = 120
-
-        # Draw content sections
-        content_lines = prompt.split('.')
-        for line in content_lines[:5]:
-            line = line.strip()
-            if line:
-                wrapped_lines = textwrap.wrap(line, width=60)
-                for wrapped_line in wrapped_lines[:2]:
-                    if y_pos > height - 100:
-                        break
-                    draw.text((60, y_pos), "• " + wrapped_line, font=text_font, fill=(32, 33, 36))
-                    y_pos += 40
-
-        # Add decorative elements
-        draw.rectangle([(40, height-80), (width-40, height-40)], outline=(200, 200, 200), width=2)
-        draw.text((60, height-70), "Auto-Generated Technical Document • AWS Bedrock", font=small_font, fill=(128, 128, 128))
-
-        # Save image
-        os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
-        import time
-        timestamp = int(time.time() * 1000)
-        output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
-        img.save(output_path)
-
-        print(f"✅ Generated image using PIL: {output_path}")
-        return output_path
-
-    except Exception as e:
-        print(f"PIL generation error: {e}")
+        print(f"❌ CPU generation failed: {e}")
         return None
+
+
