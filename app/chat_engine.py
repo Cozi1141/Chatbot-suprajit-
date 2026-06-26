@@ -269,11 +269,160 @@ Rules:
             print(f"Graphviz render error: {e}")
         return None
 
+    def generate_new_image(self, request, source_img_path, context_text):
+        """Generate a completely new image based on user request using Claude vision + custom rendering."""
+        if not os.path.exists(source_img_path):
+            return None, "Source image not found", None
+
+        # Step 1: Analyze the original image with vision
+        try:
+            image_bytes = downscale_image(source_img_path)
+            analysis_prompt = (
+                "Analyze this document/diagram image and describe it in detail:\n"
+                "1. What is the main title/topic?\n"
+                "2. What are the key components/sections?\n"
+                "3. What information is displayed?\n"
+                "4. What layout/format is used?\n"
+                "Be concise and structured."
+            )
+            original_analysis = call_vision_sync(image_bytes, analysis_prompt, max_tokens=500)
+        except Exception as e:
+            return None, f"Failed to analyze original image: {e}", None
+
+        # Step 2: Ask Claude to describe the new image based on modifications
+        modification_prompt = f"""You are an expert technical document designer.
+
+ORIGINAL IMAGE ANALYSIS:
+{original_analysis}
+
+CONTEXT:
+{context_text[:2000]}
+
+USER REQUEST: {request}
+
+Generate a detailed specification for a NEW technical document/image with the requested changes:
+
+FORMAT OUTPUT EXACTLY AS:
+TITLE: [New title]
+LAYOUT: [vertical/horizontal/grid]
+SECTIONS: [List each section with content]
+COLOR_SCHEME: [Colors and styling]
+TEXT_CONTENT: [All text that should appear]
+VISUAL_ELEMENTS: [Diagrams, tables, icons needed]
+DIMENSIONS: [Suggested width x height in pixels]
+
+Make it professional, clear, and ready to render."""
+
+        try:
+            new_spec = call_main_sync(
+                [{"role": "user", "content": modification_prompt}],
+                max_tokens=2000,
+                temperature=0.3,
+            )
+        except Exception as e:
+            return None, f"Failed to plan new image: {e}", None
+
+        # Step 3: Generate SVG code from the specification
+        svg_prompt = f"""Convert this specification into clean SVG code that can be rendered as an image.
+
+SPECIFICATION:
+{new_spec}
+
+OUTPUT ONLY the SVG code between [SVG_START] and [SVG_END]:
+[SVG_START]
+<svg width="1200" height="800" xmlns="http://www.w3.org/2000/svg">
+<!-- Your SVG code here -->
+</svg>
+[SVG_START]
+
+Rules:
+- Make text readable (font-size 14-24px)
+- Use professional colors (blues, grays, whites)
+- Include proper spacing and padding
+- Make it look like a professional technical document
+- Use rectangles, circles, text, and lines as needed"""
+
+        try:
+            svg_response = call_main_sync(
+                [{"role": "user", "content": svg_prompt}],
+                max_tokens=3000,
+                temperature=0.1,
+            )
+        except Exception as e:
+            return None, f"Failed to generate SVG: {e}", None
+
+        # Step 4: Extract SVG code
+        svg_code = self._extract_svg(svg_response)
+        if not svg_code:
+            return None, "Failed to extract valid SVG code", new_spec
+
+        # Step 5: Convert SVG to PNG
+        img_path = self._render_svg_to_png(svg_code)
+        if img_path:
+            return img_path, f"✅ Generated new image based on: {request}", new_spec
+        else:
+            return None, "Failed to render SVG to PNG", svg_code
+
+    def _extract_svg(self, text):
+        """Extract SVG code from Claude response."""
+        m = re.search(r"\[SVG_START\](.*?)\[SVG_END\]", text, re.DOTALL)
+        if m:
+            return m.group(1).strip()
+        m = re.search(r"(<svg.*?</svg>)", text, re.DOTALL)
+        if m:
+            return m.group(1).strip()
+        return None
+
+    def _render_svg_to_png(self, svg_code):
+        """Convert SVG to PNG using PIL."""
+        try:
+            from io import BytesIO
+            import base64
+
+            output_dir = os.path.join(STORAGE_PATH, "Generated_Diagrams")
+            os.makedirs(output_dir, exist_ok=True)
+            timestamp = int(time.time() * 1000)
+
+            # Try using cairosvg if available
+            try:
+                import cairosvg
+                output_path = os.path.join(output_dir, f"generated_{timestamp}.png")
+                cairosvg.svg2png(bytestring=svg_code.encode(), write_to=output_path, dpi=300)
+                if os.path.exists(output_path):
+                    return output_path
+            except ImportError:
+                pass
+
+            # Fallback: Convert SVG to PIL Image using PIL's text rendering
+            try:
+                from PIL import Image, ImageDraw
+                width, height = 1200, 800
+                img = Image.new('RGB', (width, height), color=(255, 255, 255))
+                draw = ImageDraw.Draw(img)
+
+                # Extract text from SVG and render
+                texts = re.findall(r'<text[^>]*x="([^"]*)"[^>]*y="([^"]*)"[^>]*>([^<]*)</text>', svg_code)
+                for x, y, text in texts:
+                    try:
+                        draw.text((int(float(x)), int(float(y))), text, fill=(0, 0, 0))
+                    except:
+                        pass
+
+                output_path = os.path.join(output_dir, f"generated_{timestamp}.png")
+                img.save(output_path)
+                return output_path
+            except Exception as e:
+                print(f"PIL rendering failed: {e}")
+
+            return None
+
+        except Exception as e:
+            print(f"SVG to PNG conversion error: {e}")
+            return None
+
     def modify_image_text(self, source_img_path, old_text, new_text):
         """Modify text in an image by replacing old_text with new_text."""
         try:
-            from PIL import Image, ImageDraw, ImageFont
-
             if not os.path.exists(source_img_path):
                 return None, "Source image not found"
 
@@ -323,7 +472,7 @@ Rules:
                                 draw.rectangle([x_min-5, y_min-5, x_max+5, y_max+5], fill=(255, 255, 255))
 
                                 # Draw new text
-                                new_text_replaced = text.replace(old_text, new_text, flags=re.IGNORECASE if hasattr(re, 'IGNORECASE') else 0)
+                                new_text_replaced = text.replace(old_text, new_text)
                                 draw.text((x_min, y_min), new_text_replaced, fill=(0, 0, 0), font=font)
                                 replaced_count += 1
 
@@ -396,30 +545,24 @@ Rules:
             context = ""
             sources = []
 
-            # Check for simple text replacement pattern: "change X to Y" or "update X from Y to Z"
-            text_replace_match = re.search(r"(?:change|update|replace|from|lcd|led)\s+(.+?)\s+(?:to|with)\s+(.+?)(?:\s|$|\.)", question.lower())
-            if text_replace_match and self.last_diagram:
-                old_text = text_replace_match.group(1).strip()
-                new_text = text_replace_match.group(2).strip()
-                source_img = self.last_diagram["img_path"]
-
-                # Try direct image text replacement
-                img_path, msg = self.modify_image_text(source_img, old_text, new_text)
-                if img_path:
-                    reply = f"**Modified Image**\n\n✅ {msg}\n\nYour modified image is ready for download!"
-                    sources = [self.last_diagram.get("source_file", "Document")]
-
-                    # Update last_diagram with the modified version
-                    self.last_diagram["img_path"] = img_path
-
-                    self.memory.append({"role": "assistant", "content": reply})
-                    return {"text": reply, "sources": sources, "image": img_path}
-
-            # If we showed a diagram before, modify that one
+            # If we showed a diagram/page before, generate new image based on it
             if self.last_diagram:
                 source_img = self.last_diagram["img_path"]
                 context = self.last_diagram.get("context", "")
                 sources = [self.last_diagram.get("source_file", "")]
+
+                # Generate a completely new image based on the request
+                img_path, msg, spec = self.generate_new_image(question, source_img, context)
+                if img_path:
+                    reply = f"**New Image Generated**\n\n{msg}\n\n✅ Your brand new image is ready for download!"
+                    if spec:
+                        reply += f"\n\n**Design Specification:**\n{spec[:500]}..."
+
+                    # Update last_diagram with the new generated image
+                    self.last_diagram["img_path"] = img_path
+
+                    self.memory.append({"role": "assistant", "content": reply})
+                    return {"text": reply, "sources": sources, "image": img_path}
             else:
                 # Find the best diagram first, then modify it
                 diagrams = self.find_diagrams(question, target_dept, target_file, top_k=1)
