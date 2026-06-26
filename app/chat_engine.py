@@ -59,6 +59,12 @@ class ChatEngine:
         q_lower = q.lower()
         return any(k in q_lower for k in MODIFY_KEYWORDS)
 
+    def is_extract_request(self, q):
+        """Check if user wants to extract/focus on a specific part and get an image."""
+        q_lower = q.lower()
+        extract_keywords = ["extract", "focus on", "show only", "isolate", "get image of", "image of", "just the", "only"]
+        return any(k in q_lower for k in extract_keywords)
+
     def get_files_in_dept(self, dept):
         p = os.path.join(STORAGE_PATH, dept)
         if not os.path.exists(p):
@@ -268,6 +274,42 @@ Rules:
         except Exception as e:
             print(f"Graphviz render error: {e}")
         return None
+
+    def generate_focused_image(self, request, source_img_path, context_text):
+        """Generate a focused image on a specific part extracted from the original."""
+        # Step 1: Analyze what needs to be extracted
+        extraction_prompt = f"""You are creating a detailed prompt for an AI image generator to create a FOCUSED IMAGE.
+
+USER REQUEST: {request}
+
+CONTEXT FROM DOCUMENT:
+{context_text[:1500]}
+
+Create a detailed, specific prompt for generating a professional technical image FOCUSED ONLY on:
+- The specific part the user is asking for
+- Extract only that component/section (ignore everything else)
+- Make it clear, professional, and detailed
+- Include technical specifications if relevant
+
+OUTPUT ONLY the image generation prompt (no explanations):"""
+
+        try:
+            image_prompt = call_main_sync(
+                [{"role": "user", "content": extraction_prompt}],
+                max_tokens=800,
+                temperature=0.5,
+            )
+        except Exception as e:
+            return None, f"Failed to create extraction prompt: {e}", None
+
+        # Step 2: Generate the focused image
+        print(f"Generating focused image: {image_prompt[:80]}...")
+        img_path = generate_image(image_prompt)
+
+        if img_path:
+            return img_path, f"✅ Extracted and generated image of: {request.split()[-3:]}...", image_prompt
+        else:
+            return None, "Failed to generate focused image", image_prompt
 
     def generate_new_image(self, request, source_img_path, context_text):
         """Generate a completely new image using Stable Diffusion based on user request."""
@@ -503,6 +545,37 @@ OUTPUT ONLY the image generation prompt (no explanations)."""
 
         if not self.db:
             return {"text": "No documents indexed. Upload files first.", "sources": [], "image": None}
+
+        # EXTRACT flow: user wants to focus on a specific part and get an IMAGE
+        if self.is_extract_request(question):
+            source_img = None
+            context = ""
+            sources = []
+
+            # If we have a page/diagram shown, extract from that
+            if self.last_diagram:
+                source_img = self.last_diagram["img_path"]
+                context = self.last_diagram.get("context", "")
+                sources = [self.last_diagram.get("source_file", "")]
+
+                # Generate a focused image on the requested part
+                img_path, msg, spec = self.generate_focused_image(question, source_img, context)
+                if img_path:
+                    reply = f"**Extracted Image**\n\n{msg}\n\n✅ Your focused image is ready!"
+
+                    self.last_diagram["img_path"] = img_path
+
+                    self.memory.append({"role": "assistant", "content": reply})
+                    return {"text": reply, "sources": sources, "image": img_path}
+            else:
+                # Search for content matching the extract request
+                context, sources = self.retrieve_context(question, target_dept, target_file)
+                if context:
+                    img_path, msg, spec = self.generate_focused_image(question, None, context)
+                    if img_path:
+                        reply = f"**Generated Image**\n\n{msg}\n\n✅ Image created and ready for download!"
+                        self.memory.append({"role": "assistant", "content": reply})
+                        return {"text": reply, "sources": sources, "image": img_path}
 
         # MODIFY flow: user wants to change a diagram (either last shown or find + modify)
         if self.is_modify_request(question):
