@@ -1,4 +1,4 @@
-"""Core chat logic - handles queries, retrieval, and diagram generation."""
+"""Core chat logic - diagram-first: find architecture diagrams, then modify on request."""
 
 import os
 import re
@@ -15,19 +15,16 @@ try:
 except ImportError:
     HAS_GRAPHVIZ = False
 
-VISUAL_KEYWORDS = [
-    "diagram", "architecture", "image", "picture", "show", "visual",
-    "display", "flowchart", "schematic", "fetch", "get", "block diagram",
+DIAGRAM_KEYWORDS = [
+    "diagram", "architecture", "block diagram", "flowchart", "schematic",
+    "topology", "layout", "structure", "system design", "tcu", "ecu",
+    "module", "circuit", "pipeline", "dataflow", "network",
 ]
 MODIFY_KEYWORDS = [
     "modify", "update", "redesign", "change", "add", "remove",
     "integrate", "replace", "upgrade", "new design", "restructure",
     "refactor", "revise", "improve", "enhanced", "better", "extend",
-    "create new", "generate", "create", "draw",
-]
-ARCHITECTURE_KEYWORDS = [
-    "architecture", "diagram", "flow", "schematic", "design",
-    "system", "block diagram", "topology", "layout", "structure",
+    "create new", "generate new", "draw new", "make it", "convert",
 ]
 STOPWORDS = {
     "fetch", "get", "show", "me", "the", "a", "an", "of", "for", "is",
@@ -41,23 +38,23 @@ class ChatEngine:
     def __init__(self):
         self.db = None
         self.memory = []
+        # Track the last shown diagram so user can say "modify this"
+        self.last_diagram = None  # {img_path, source_file, page_num, context}
 
     def set_db(self, db):
         self.db = db
 
-    def wants_visual(self, q):
-        return any(k in q.lower() for k in VISUAL_KEYWORDS)
-
-    def wants_modification(self, q):
-        q_lower = q.lower()
-        return (
-            any(k in q_lower for k in MODIFY_KEYWORDS)
-            and any(k in q_lower for k in ARCHITECTURE_KEYWORDS)
-        )
-
     def extract_keywords(self, question):
         clean = question.lower().translate(str.maketrans("", "", string.punctuation))
         return [w for w in clean.split() if w not in STOPWORDS and len(w) > 1]
+
+    def is_diagram_search(self, q):
+        q_lower = q.lower()
+        return any(k in q_lower for k in DIAGRAM_KEYWORDS)
+
+    def is_modify_request(self, q):
+        q_lower = q.lower()
+        return any(k in q_lower for k in MODIFY_KEYWORDS)
 
     def get_files_in_dept(self, dept):
         p = os.path.join(STORAGE_PATH, dept)
@@ -74,15 +71,59 @@ class ChatEngine:
             files.extend(self.get_files_in_dept(target_dept))
         return sorted(set(files))
 
-    def find_file_path(self, filename):
-        for d in DEPARTMENTS:
-            p = os.path.join(STORAGE_PATH, d, filename)
-            if os.path.exists(p):
-                return p
-        return None
+    def find_diagrams(self, question, target_dept="All", target_file=None, top_k=5):
+        """Search FAISS for pages that contain diagrams matching the query."""
+        if not self.db:
+            return []
+
+        search_filter = {}
+        if target_file:
+            search_filter = {"filename": target_file}
+        elif target_dept != "All":
+            search_filter = {"department": target_dept}
+
+        search_kwargs = {"k": 20}
+        if search_filter:
+            search_kwargs["filter"] = search_filter
+
+        docs = self.db.similarity_search(question, **search_kwargs)
+        keywords = self.extract_keywords(question)
+
+        scored = []
+        for rank, doc in enumerate(docs):
+            img_path = doc.metadata.get("img")
+            if not img_path or not os.path.exists(img_path):
+                continue
+
+            content_lower = doc.page_content.lower()
+            visual_desc = doc.metadata.get("visual_description", "").lower()
+
+            score = 1.0 / (rank + 1)
+            # Boost keyword matches
+            score += sum(0.3 for w in keywords if w in content_lower or w in visual_desc)
+            # Strong boost for diagram pages
+            if doc.metadata.get("has_diagram"):
+                score *= 3.0
+            elif any(k in visual_desc for k in ("diagram", "block", "flow", "architecture", "schematic")):
+                score *= 2.5
+            elif "chart" in visual_desc or "table" in visual_desc:
+                score *= 1.2
+
+            scored.append({
+                "score": score,
+                "img_path": img_path,
+                "source_file": doc.metadata.get("filename"),
+                "page_num": doc.metadata.get("page_number"),
+                "department": doc.metadata.get("department"),
+                "description": doc.metadata.get("visual_description", ""),
+                "text_snippet": doc.page_content[:300],
+            })
+
+        scored.sort(key=lambda x: x["score"], reverse=True)
+        return scored[:top_k]
 
     def retrieve_context(self, question, target_dept="All", target_file=None):
-        """Search FAISS index and return relevant chunks + source filenames."""
+        """Get text context for answering questions."""
         if not self.db:
             return "", []
 
@@ -92,7 +133,7 @@ class ChatEngine:
         elif target_dept != "All":
             search_filter = {"department": target_dept}
 
-        search_kwargs = {"k": 15}
+        search_kwargs = {"k": 10}
         if search_filter:
             search_kwargs["filter"] = search_filter
 
@@ -103,7 +144,7 @@ class ChatEngine:
         seen = set()
         chunks = []
         sources = []
-        for doc in docs[:8]:
+        for doc in docs[:6]:
             snippet = doc.page_content[:500]
             if snippet not in seen:
                 seen.add(snippet)
@@ -115,79 +156,45 @@ class ChatEngine:
 
         return "\n---\n".join(chunks), sources
 
-    def find_best_image(self, question, target_dept="All", target_file=None):
-        """Find the most relevant diagram image from the index."""
-        if not self.db:
-            return None, None, None
-
-        search_filter = {}
-        if target_file:
-            search_filter = {"filename": target_file}
-        elif target_dept != "All":
-            search_filter = {"department": target_dept}
-
-        search_kwargs = {"k": 15}
-        if search_filter:
-            search_kwargs["filter"] = search_filter
-
-        docs = self.db.similarity_search(question, **search_kwargs)
-        keywords = self.extract_keywords(question)
-
-        best_score = 0
-        best_img = None
-        best_source = None
-        best_page = None
-
-        for rank, doc in enumerate(docs):
-            img_path = doc.metadata.get("img")
-            if not img_path:
-                continue
-            content_lower = doc.page_content.lower()
-            score = 1.0 / (rank + 1)
-            score += sum(0.3 for w in keywords if w in content_lower)
-            if doc.metadata.get("has_diagram"):
-                score *= 2.0
-            if score > best_score:
-                best_score = score
-                best_img = img_path
-                best_source = doc.metadata.get("filename")
-                best_page = doc.metadata.get("page_number")
-
-        return best_img, best_source, best_page
-
-    def generate_diagram(self, question, context_text, target_image_path=None):
-        """Two-pass diagram generation: plan then render as Graphviz DOT."""
+    def generate_modified_diagram(self, question, source_img_path, context_text):
+        """Read existing diagram with vision, then generate a modified version via Graphviz."""
         visual_inventory = ""
-        if target_image_path and os.path.exists(target_image_path):
+        if source_img_path and os.path.exists(source_img_path):
             try:
-                image_bytes = downscale_image(target_image_path)
+                image_bytes = downscale_image(source_img_path)
                 prompt = (
-                    "Look at this technical diagram. List:\n"
-                    "COMPONENTS: (one per line, max 15)\n"
-                    "CONNECTIONS: (SOURCE -> TARGET, max 15)\n"
-                    "Be concise, under 200 words."
+                    "Analyze this technical/architecture diagram carefully. List:\n"
+                    "TITLE: (what this diagram represents)\n"
+                    "COMPONENTS: (one per line, max 20)\n"
+                    "CONNECTIONS: (SOURCE -> TARGET : label, max 20)\n"
+                    "LAYOUT: (left-to-right or top-to-bottom)\n"
+                    "Be precise and complete."
                 )
-                visual_inventory = call_vision_sync(image_bytes, prompt, max_tokens=500)
+                visual_inventory = call_vision_sync(image_bytes, prompt, max_tokens=800)
             except Exception as e:
                 print(f"Vision inventory failed: {e}")
 
-        # Pass 1: Plan
-        plan_prompt = f"""You are a systems architect. Plan a modified architecture diagram.
+        if not visual_inventory:
+            return None, "Could not read the source diagram.", None
 
-EXISTING DOCS:
-{context_text[:8000]}
+        # Pass 1: Plan the modification
+        plan_prompt = f"""You are a systems architect. Plan modifications to an existing architecture diagram.
 
-{"CURRENT DIAGRAM INVENTORY:\n" + visual_inventory if visual_inventory else ""}
+CURRENT DIAGRAM ANALYSIS:
+{visual_inventory}
 
-USER REQUEST: {question}
+ADDITIONAL CONTEXT FROM DOCUMENTS:
+{context_text[:4000]}
 
-Produce a plan:
-TITLE: <short title>
+USER'S MODIFICATION REQUEST: {question}
+
+Produce a structured plan:
+TITLE: <title for modified diagram>
 LAYOUT_DIRECTION: <LR or TB>
-CLUSTERS: <grouped components>
-COMPONENTS: <id | label | EXISTING/NEW/MODIFIED>
-CONNECTIONS: <source -> target | label>
-NOTES: <what changed>"""
+CLUSTERS: <grouped components, one group per line>
+COMPONENTS: <id | label | EXISTING/NEW/MODIFIED/REMOVED>
+CONNECTIONS: <source_id -> target_id | label>
+CHANGES_SUMMARY: <bullet points of what changed>"""
 
         try:
             plan = call_main_sync(
@@ -198,24 +205,25 @@ NOTES: <what changed>"""
         except Exception as e:
             return None, f"Planning failed: {e}", None
 
-        # Pass 2: DOT code
-        format_prompt = f"""Convert this plan to Graphviz DOT code.
+        # Pass 2: Generate Graphviz DOT
+        dot_prompt = f"""Convert this architecture plan to Graphviz DOT code.
 
 PLAN:
 {plan}
 
 Rules:
-- Output ONLY DOT code between [DOT_START] and [DOT_END]
+- Output ONLY valid DOT code between [DOT_START] and [DOT_END]
 - Use digraph G {{ ... }}
-- EXISTING -> fillcolor="#BBDEFB", NEW -> "#C8E6C9", MODIFIED -> "#FFECB3"
-- style=filled, shape=box for all nodes
-- Use subgraph clusters for groups
-- Every edge must have a label"""
+- Color scheme: EXISTING nodes -> fillcolor="#BBDEFB" (blue), NEW -> "#C8E6C9" (green), MODIFIED -> "#FFECB3" (yellow), REMOVED -> "#FFCDD2" (red, dashed)
+- All nodes: style=filled, shape=box, fontname="Arial"
+- Use subgraph cluster_X for component groups
+- Every edge must have a label
+- Use rankdir based on LAYOUT_DIRECTION"""
 
         try:
             response = call_main_sync(
-                [{"role": "user", "content": format_prompt}],
-                max_tokens=2000,
+                [{"role": "user", "content": dot_prompt}],
+                max_tokens=2500,
                 temperature=0.1,
             )
         except Exception as e:
@@ -225,9 +233,9 @@ Rules:
         if dot_code and HAS_GRAPHVIZ:
             img_path = self._render_dot(dot_code)
             if img_path:
-                notes_match = re.search(r"NOTES:\s*(.+?)(?:\n\n|\Z)", plan, re.DOTALL)
-                notes = notes_match.group(1).strip() if notes_match else ""
-                return img_path, notes, dot_code
+                changes = re.search(r"CHANGES_SUMMARY:\s*(.+?)(?:\n\n|\Z)", plan, re.DOTALL)
+                summary = changes.group(1).strip() if changes else "Diagram modified as requested."
+                return img_path, summary, dot_code
 
         return None, plan, dot_code
 
@@ -259,7 +267,7 @@ Rules:
         return None
 
     def ask(self, question, mode="Enterprise", target_dept="All", target_file=None):
-        """Main entry point for answering a user question."""
+        """Main entry point. Workflow: find diagrams → show → modify on request."""
         self.memory.append({"role": "user", "content": question})
 
         # General mode - no document grounding
@@ -272,6 +280,25 @@ Rules:
             self.memory.append({"role": "assistant", "content": reply})
             return {"text": reply, "sources": [], "image": None}
 
+        # Direct page request: "page 9", "show page 5", etc.
+        page_match = re.search(r"page\s+(\d+)", question.lower())
+        if page_match:
+            page_num = int(page_match.group(1))
+            # Construct the page image path
+            visuals_dir = os.path.join(STORAGE_PATH, "Visual_Assets")
+            page_img_path = None
+
+            for filename in os.listdir(visuals_dir) if os.path.exists(visuals_dir) else []:
+                if f"_page_{page_num}.png" in filename:
+                    page_img_path = os.path.join(visuals_dir, filename)
+                    break
+
+            if page_img_path and os.path.exists(page_img_path):
+                # Get the original PDF page from documents
+                reply = f"**Page {page_num}**"
+                self.memory.append({"role": "assistant", "content": reply})
+                return {"text": reply, "sources": ["DLP on Cluster_Technical data.pdf"], "image": page_img_path}
+
         # File listing
         if any(k in question.lower() for k in ["what files", "list documents", "show me the files"]):
             files = self.get_all_files(target_dept)
@@ -283,40 +310,108 @@ Rules:
         if not self.db:
             return {"text": "No documents indexed. Upload files first.", "sources": [], "image": None}
 
-        # Modification / diagram generation
-        if self.wants_modification(question):
-            context, sources = self.retrieve_context(question, target_dept, target_file)
-            target_img, _, _ = self.find_best_image(question, target_dept, target_file)
-            img_path, explanation, dot_code = self.generate_diagram(question, context, target_img)
-            reply = explanation
+        # MODIFY flow: user wants to change a diagram (either last shown or find + modify)
+        if self.is_modify_request(question):
+            source_img = None
+            context = ""
+            sources = []
+
+            # If we showed a diagram before, modify that one
+            if self.last_diagram:
+                source_img = self.last_diagram["img_path"]
+                context = self.last_diagram.get("context", "")
+                sources = [self.last_diagram.get("source_file", "")]
+            else:
+                # Find the best diagram first, then modify it
+                diagrams = self.find_diagrams(question, target_dept, target_file, top_k=1)
+                if diagrams:
+                    best = diagrams[0]
+                    source_img = best["img_path"]
+                    sources = [best["source_file"]]
+
+            if not source_img:
+                context, sources = self.retrieve_context(question, target_dept, target_file)
+
+            if not context:
+                context, ctx_sources = self.retrieve_context(question, target_dept, target_file)
+                sources = list(set(sources + ctx_sources))
+
+            img_path, explanation, dot_code = self.generate_modified_diagram(
+                question, source_img, context
+            )
+
+            reply = f"**Modified Architecture:**\n\n{explanation}"
             if sources:
                 reply += f"\n\n*Based on: {', '.join(sources)}*"
+
+            # Store the generated diagram as last_diagram for further modifications
+            if img_path:
+                self.last_diagram = {
+                    "img_path": img_path,
+                    "source_file": "Generated",
+                    "page_num": None,
+                    "context": context,
+                }
+
             self.memory.append({"role": "assistant", "content": reply})
             return {"text": reply, "sources": sources, "image": img_path}
 
-        # Standard retrieval
-        context, sources = self.retrieve_context(question, target_dept, target_file)
+        # FIND flow: user is searching for a diagram
+        if self.is_diagram_search(question):
+            diagrams = self.find_diagrams(question, target_dept, target_file, top_k=3)
 
-        if not sources:
-            reply = "I cannot find this information in the organization's documents."
+            if diagrams:
+                best = diagrams[0]
+                # Store for future "modify this" requests
+                context, sources = self.retrieve_context(question, target_dept, target_file)
+                self.last_diagram = {
+                    "img_path": best["img_path"],
+                    "source_file": best["source_file"],
+                    "page_num": best["page_num"],
+                    "context": context,
+                }
+
+                reply = f"**Found: {best['source_file']}** (Page {best['page_num']})"
+                if best["description"]:
+                    reply += f"\n\n{best['description']}"
+                reply += "\n\n*You can ask me to modify this diagram — e.g., \"add a GPS module\" or \"replace the MCU with ARM Cortex\"*"
+
+                # Show other matches if available
+                if len(diagrams) > 1:
+                    reply += "\n\n**Other matches:**"
+                    for d in diagrams[1:]:
+                        reply += f"\n- {d['source_file']}, Page {d['page_num']}"
+
+                self.memory.append({"role": "assistant", "content": reply})
+                return {
+                    "text": reply,
+                    "sources": [d["source_file"] for d in diagrams],
+                    "image": best["img_path"],
+                }
+
+            # No diagram found, fall through to text answer
+            reply = "No architecture diagrams found matching your query. Try uploading PDFs with diagrams."
             self.memory.append({"role": "assistant", "content": reply})
             return {"text": reply, "sources": [], "image": None}
 
-        # Check if user wants an image
-        image_path = None
-        if self.wants_visual(question):
-            image_path, _, _ = self.find_best_image(question, target_dept, target_file)
+        # GENERAL Q&A: text-based answer from documents
+        context, sources = self.retrieve_context(question, target_dept, target_file)
 
-        prompt = f"""You are SUPRABOT, a Technical Enterprise Knowledge Assistant.
+        if not sources:
+            reply = "I cannot find this information in the uploaded documents."
+            self.memory.append({"role": "assistant", "content": reply})
+            return {"text": reply, "sources": [], "image": None}
+
+        prompt = f"""You are SUPRABOT, a Technical Enterprise Knowledge Assistant focused on architecture and design.
 
 COMPANY DOCUMENTS:
 {context}
 
 RULES:
 1. Answer using ONLY the company documents above.
-2. Mention which file and page information came from.
-3. If not in the documents, say: "I cannot find this information in the organization's documents."
-4. Do NOT generate URLs or image links.
+2. Mention which file and page the information came from.
+3. If a diagram/architecture is relevant, mention it so the user can ask to see it.
+4. If not in documents, say: "I cannot find this in the uploaded documents."
 
 USER: {question}"""
 
@@ -327,4 +422,4 @@ USER: {question}"""
         )
         reply += f"\n\n*Sources: {', '.join(sources)}*"
         self.memory.append({"role": "assistant", "content": reply})
-        return {"text": reply, "sources": sources, "image": image_path}
+        return {"text": reply, "sources": sources, "image": None}

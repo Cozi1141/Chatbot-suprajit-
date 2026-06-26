@@ -146,6 +146,21 @@ def list_images():
     return jsonify({"images": images, "count": len(images)})
 
 
+@bp.route("/api/page/<int:page_num>")
+def get_page_image(page_num):
+    """Get a specific PDF page image by page number."""
+    visuals_dir = os.path.join(STORAGE_PATH, "Visual_Assets")
+
+    # Search for the page in Visual_Assets
+    for filename in os.listdir(visuals_dir):
+        if f"_page_{page_num}.png" in filename:
+            filepath = os.path.join(visuals_dir, filename)
+            if os.path.exists(filepath):
+                return send_file(filepath, mimetype="image/png")
+
+    return jsonify({"error": f"Page {page_num} not found"}), 404
+
+
 @bp.route("/api/image")
 def serve_image():
     """Serve an image file from the storage directories."""
