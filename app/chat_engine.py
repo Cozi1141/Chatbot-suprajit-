@@ -9,6 +9,9 @@ from app.config import STORAGE_PATH, DEPARTMENTS
 from app.bedrock_client import call_main_sync, call_vision_sync
 from app.document_loader import downscale_image
 
+from PIL import Image, ImageDraw, ImageFont
+import io
+
 try:
     import graphviz as gv
     HAS_GRAPHVIZ = True
@@ -266,6 +269,83 @@ Rules:
             print(f"Graphviz render error: {e}")
         return None
 
+    def modify_image_text(self, source_img_path, old_text, new_text):
+        """Modify text in an image by replacing old_text with new_text."""
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+
+            if not os.path.exists(source_img_path):
+                return None, "Source image not found"
+
+            # Open image
+            img = Image.open(source_img_path)
+            img_copy = img.copy()
+
+            # Convert to RGB if needed
+            if img_copy.mode == 'RGBA':
+                background = Image.new('RGB', img_copy.size, (255, 255, 255))
+                background.paste(img_copy, mask=img_copy.split()[3] if len(img_copy.split()) > 3 else None)
+                img_copy = background
+            elif img_copy.mode != 'RGB':
+                img_copy = img_copy.convert('RGB')
+
+            # Use OCR to find text locations and replace
+            try:
+                from paddleocr import PaddleOCR
+                ocr = PaddleOCR(use_angle_cls=True, lang='en')
+                result = ocr.ocr(source_img_path, cls=True)
+
+                draw = ImageDraw.Draw(img_copy)
+
+                # Try to load a font, fall back to default
+                try:
+                    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 24)
+                except:
+                    font = ImageFont.load_default()
+
+                replaced_count = 0
+                if result:
+                    for line in result:
+                        for word_info in line:
+                            text = word_info[1]
+                            confidence = word_info[2]
+
+                            # Check if this text matches (case-insensitive)
+                            if old_text.lower() in text.lower():
+                                # Get bounding box
+                                bbox = word_info[0]
+                                x_min = min([p[0] for p in bbox])
+                                y_min = min([p[1] for p in bbox])
+                                x_max = max([p[0] for p in bbox])
+                                y_max = max([p[1] for p in bbox])
+
+                                # Draw white rectangle to cover old text
+                                draw.rectangle([x_min-5, y_min-5, x_max+5, y_max+5], fill=(255, 255, 255))
+
+                                # Draw new text
+                                new_text_replaced = text.replace(old_text, new_text, flags=re.IGNORECASE if hasattr(re, 'IGNORECASE') else 0)
+                                draw.text((x_min, y_min), new_text_replaced, fill=(0, 0, 0), font=font)
+                                replaced_count += 1
+
+                if replaced_count == 0:
+                    return None, f"Text '{old_text}' not found in image"
+
+                # Save modified image
+                output_dir = os.path.join(STORAGE_PATH, "Generated_Diagrams")
+                os.makedirs(output_dir, exist_ok=True)
+                timestamp = int(time.time() * 1000)
+                output_path = os.path.join(output_dir, f"modified_{timestamp}.png")
+                img_copy.save(output_path)
+
+                return output_path, f"Successfully replaced '{old_text}' with '{new_text}' ({replaced_count} instance(s))"
+
+            except ImportError:
+                return None, "PaddleOCR not available for text detection"
+
+        except Exception as e:
+            print(f"Image modification error: {e}")
+            return None, f"Error modifying image: {str(e)}"
+
     def ask(self, question, mode="Enterprise", target_dept="All", target_file=None):
         """Main entry point. Workflow: find diagrams → show → modify on request."""
         self.memory.append({"role": "user", "content": question})
@@ -315,6 +395,25 @@ Rules:
             source_img = None
             context = ""
             sources = []
+
+            # Check for simple text replacement pattern: "change X to Y" or "update X from Y to Z"
+            text_replace_match = re.search(r"(?:change|update|replace|from|lcd|led)\s+(.+?)\s+(?:to|with)\s+(.+?)(?:\s|$|\.)", question.lower())
+            if text_replace_match and self.last_diagram:
+                old_text = text_replace_match.group(1).strip()
+                new_text = text_replace_match.group(2).strip()
+                source_img = self.last_diagram["img_path"]
+
+                # Try direct image text replacement
+                img_path, msg = self.modify_image_text(source_img, old_text, new_text)
+                if img_path:
+                    reply = f"**Modified Image**\n\n✅ {msg}\n\nYour modified image is ready for download!"
+                    sources = [self.last_diagram.get("source_file", "Document")]
+
+                    # Update last_diagram with the modified version
+                    self.last_diagram["img_path"] = img_path
+
+                    self.memory.append({"role": "assistant", "content": reply})
+                    return {"text": reply, "sources": sources, "image": img_path}
 
             # If we showed a diagram before, modify that one
             if self.last_diagram:
