@@ -11,3 +11,5 @@ python-pptx
 docx2txt
 Pillow
 graphviz
+pytesseract
+paddleocr
