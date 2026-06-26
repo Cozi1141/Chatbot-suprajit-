@@ -107,7 +107,7 @@ def call_vision_sync(image_bytes: bytes, prompt: str, max_tokens: int = 400):
 
 
 def generate_image(prompt: str, seed: int = 0) -> str:
-    """Generate a real image using Stable Diffusion XL (like DALL-E/ChatGPT).
+    """Generate an image using AWS Bedrock (Stable Diffusion or Titan Image Generator).
 
     Args:
         prompt: Detailed description of the image to generate
@@ -116,107 +116,69 @@ def generate_image(prompt: str, seed: int = 0) -> str:
     Returns:
         Path to saved generated image
     """
+    if not BEARER_TOKEN:
+        raise RuntimeError("AWS_BEARER_TOKEN_BEDROCK is not set in .env")
+
+    print(f"\n🎨 Generating image via AWS Bedrock...")
+    print(f"📝 Prompt: {prompt[:80]}...")
+
+    # Use Stable Diffusion 3 on Bedrock (best quality)
+    model_id = "stability.stable-diffusion-3-large-v1:0"
+
+    from urllib.parse import quote
+    url = f"https://bedrock-runtime.us-west-2.amazonaws.com/model/{quote(model_id, safe='')}/invoke"
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {BEARER_TOKEN}",
+    }
+
+    # Prepare request body for Bedrock
+    body = {
+        "prompt": prompt,
+        "cfg_scale": 7.5,
+        "seed": seed,
+        "steps": 50,
+        "width": 1024,
+        "height": 1024,
+    }
+
     try:
-        from diffusers import StableDiffusionXLPipeline
-        import torch
+        print("⏳ Calling AWS Bedrock for image generation...")
+        response = httpx.post(url, json=body, headers=headers, timeout=180)
 
-        print(f"\n🎨 Generating image from prompt...")
-        print(f"📝 Prompt: {prompt[:100]}...")
-
-        # Load Stable Diffusion XL (best quality)
-        print("Loading Stable Diffusion XL model (this may take a moment on first run)...")
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        print(f"Using device: {device}")
-
-        pipe = StableDiffusionXLPipeline.from_pretrained(
-            "stabilityai/stable-diffusion-xl-base-1.0",
-            torch_dtype=torch.float32 if device == "cpu" else torch.float16,
-            use_safetensors=True,
-        )
-
-        if device == "cuda":
-            pipe = pipe.to("cuda")
-        else:
-            # Enable CPU optimization
-            pipe.enable_attention_slicing()
-
-        print("✨ Running inference (30-50 steps)...")
-
-        # Generate image
-        image = pipe(
-            prompt=prompt,
-            height=768,
-            width=768,
-            num_inference_steps=30,
-            guidance_scale=7.5,
-            generator=torch.Generator(device=device).manual_seed(seed)
-        ).images[0]
-
-        # Save image
-        os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
-        import time
-        timestamp = int(time.time() * 1000)
-        output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
-        image.save(output_path)
-
-        print(f"✅ Image generated successfully!")
-        print(f"📁 Saved to: {output_path}")
-        return output_path
-
-    except RuntimeError as e:
-        if "CUDA" in str(e) or "GPU" in str(e):
-            print(f"⚠️  GPU error, trying CPU mode...")
-            return _generate_image_cpu(prompt, seed)
-        else:
-            print(f"❌ Generation error: {e}")
+        if response.status_code != 200:
+            print(f"❌ Bedrock error: {response.status_code}")
+            print(f"Response: {response.text[:200]}")
             return None
-    except Exception as e:
-        print(f"❌ Stable Diffusion error: {e}")
-        print("Trying CPU-based generation...")
-        return _generate_image_cpu(prompt, seed)
 
+        result = response.json()
 
-def _generate_image_cpu(prompt: str, seed: int = 0) -> str:
-    """Generate image on CPU using Stable Diffusion."""
-    try:
-        from diffusers import StableDiffusionPipeline
-        import torch
+        # Extract base64 image from response
+        if "images" in result and len(result["images"]) > 0:
+            image_base64 = result["images"][0]
 
-        print("Loading Stable Diffusion (base model for CPU)...")
-        pipe = StableDiffusionPipeline.from_pretrained(
-            "runwayml/stable-diffusion-v1-5",
-            torch_dtype=torch.float32,
-            safety_checker=None,  # Disable for faster generation on CPU
-            requires_safety_checker=False,
-        )
+            # Decode base64 to bytes
+            image_bytes = base64.b64decode(image_base64)
 
-        pipe.enable_attention_slicing()  # CPU optimization
+            # Save image
+            os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
+            import time
+            timestamp = int(time.time() * 1000)
+            output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
 
-        print(f"🎨 Generating image (CPU mode, ~2-3 minutes)...")
+            with open(output_path, "wb") as f:
+                f.write(image_bytes)
 
-        image = pipe(
-            prompt=prompt,
-            height=512,
-            width=512,
-            num_inference_steps=20,  # Fewer steps for CPU
-            guidance_scale=7.5,
-            generator=torch.Generator().manual_seed(seed)
-        ).images[0]
-
-        # Save image
-        os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
-        import time
-        timestamp = int(time.time() * 1000)
-        output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
-        image.save(output_path)
-
-        print(f"✅ Image generated successfully on CPU!")
-        print(f"📁 Saved to: {output_path}")
-        return output_path
+            print(f"✅ Image generated successfully via Bedrock!")
+            print(f"📁 Saved to: {output_path}")
+            return output_path
+        else:
+            print(f"❌ No image in response: {result}")
+            return None
 
     except Exception as e:
-        print(f"❌ CPU generation failed: {e}")
+        print(f"❌ Bedrock image generation error: {e}")
         return None
 
 
