@@ -6,7 +6,7 @@ import time
 import string
 
 from app.config import STORAGE_PATH, DEPARTMENTS
-from app.bedrock_client import call_main_sync, call_vision_sync
+from app.bedrock_client import call_main_sync, call_vision_sync, generate_image
 from app.document_loader import downscale_image
 
 from PIL import Image, ImageDraw, ImageFont
@@ -270,7 +270,7 @@ Rules:
         return None
 
     def generate_new_image(self, request, source_img_path, context_text):
-        """Generate a completely new image based on user request using Claude vision + custom rendering."""
+        """Generate a completely new image using Stable Diffusion based on user request."""
         if not os.path.exists(source_img_path):
             return None, "Source image not found", None
 
@@ -279,89 +279,54 @@ Rules:
             image_bytes = downscale_image(source_img_path)
             analysis_prompt = (
                 "Analyze this document/diagram image and describe it in detail:\n"
-                "1. What is the main title/topic?\n"
-                "2. What are the key components/sections?\n"
-                "3. What information is displayed?\n"
-                "4. What layout/format is used?\n"
-                "Be concise and structured."
+                "1. What is the main topic/title?\n"
+                "2. What are the key components/elements?\n"
+                "3. What style/format is used?\n"
+                "Keep it concise."
             )
-            original_analysis = call_vision_sync(image_bytes, analysis_prompt, max_tokens=500)
+            original_analysis = call_vision_sync(image_bytes, analysis_prompt, max_tokens=300)
         except Exception as e:
             return None, f"Failed to analyze original image: {e}", None
 
-        # Step 2: Ask Claude to describe the new image based on modifications
-        modification_prompt = f"""You are an expert technical document designer.
+        # Step 2: Create a detailed prompt for image generation
+        generation_prompt = f"""You are creating a detailed prompt for an AI image generator (Stable Diffusion).
 
 ORIGINAL IMAGE ANALYSIS:
 {original_analysis}
 
 CONTEXT:
-{context_text[:2000]}
+{context_text[:1500]}
 
 USER REQUEST: {request}
 
-Generate a detailed specification for a NEW technical document/image with the requested changes:
+Create a detailed, specific prompt for generating a professional technical document/diagram image with the requested changes.
 
-FORMAT OUTPUT EXACTLY AS:
-TITLE: [New title]
-LAYOUT: [vertical/horizontal/grid]
-SECTIONS: [List each section with content]
-COLOR_SCHEME: [Colors and styling]
-TEXT_CONTENT: [All text that should appear]
-VISUAL_ELEMENTS: [Diagrams, tables, icons needed]
-DIMENSIONS: [Suggested width x height in pixels]
+The prompt should:
+- Describe the layout, design, and content clearly
+- Include specific technical details
+- Specify text content and labels
+- Describe colors, style, and professional appearance
+- Be suitable for Stable Diffusion image generation
 
-Make it professional, clear, and ready to render."""
+OUTPUT ONLY the image generation prompt (no explanations)."""
 
         try:
-            new_spec = call_main_sync(
-                [{"role": "user", "content": modification_prompt}],
-                max_tokens=2000,
-                temperature=0.3,
+            image_prompt = call_main_sync(
+                [{"role": "user", "content": generation_prompt}],
+                max_tokens=1000,
+                temperature=0.5,
             )
         except Exception as e:
-            return None, f"Failed to plan new image: {e}", None
+            return None, f"Failed to create image prompt: {e}", None
 
-        # Step 3: Generate SVG code from the specification
-        svg_prompt = f"""Convert this specification into clean SVG code that can be rendered as an image.
+        # Step 3: Generate the image using Stable Diffusion
+        print(f"Generating image with prompt: {image_prompt[:100]}...")
+        img_path = generate_image(image_prompt)
 
-SPECIFICATION:
-{new_spec}
-
-OUTPUT ONLY the SVG code between [SVG_START] and [SVG_END]:
-[SVG_START]
-<svg width="1200" height="800" xmlns="http://www.w3.org/2000/svg">
-<!-- Your SVG code here -->
-</svg>
-[SVG_START]
-
-Rules:
-- Make text readable (font-size 14-24px)
-- Use professional colors (blues, grays, whites)
-- Include proper spacing and padding
-- Make it look like a professional technical document
-- Use rectangles, circles, text, and lines as needed"""
-
-        try:
-            svg_response = call_main_sync(
-                [{"role": "user", "content": svg_prompt}],
-                max_tokens=3000,
-                temperature=0.1,
-            )
-        except Exception as e:
-            return None, f"Failed to generate SVG: {e}", None
-
-        # Step 4: Extract SVG code
-        svg_code = self._extract_svg(svg_response)
-        if not svg_code:
-            return None, "Failed to extract valid SVG code", new_spec
-
-        # Step 5: Convert SVG to PNG
-        img_path = self._render_svg_to_png(svg_code)
         if img_path:
-            return img_path, f"✅ Generated new image based on: {request}", new_spec
+            return img_path, f"✅ Generated brand new image based on: {request}", image_prompt
         else:
-            return None, "Failed to render SVG to PNG", svg_code
+            return None, "Failed to generate image using Stable Diffusion", image_prompt
 
     def _extract_svg(self, text):
         """Extract SVG code from Claude response."""

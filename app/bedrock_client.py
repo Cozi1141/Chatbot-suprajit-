@@ -1,11 +1,12 @@
-"""AWS Bedrock API client - Claude Sonnet for reasoning, Claude Haiku for vision."""
+"""AWS Bedrock API client - Claude Sonnet for reasoning, Claude Haiku for vision, Stable Diffusion for image generation."""
 
 import json
 import base64
 import asyncio
 import httpx
+import os
 
-from app.config import BEARER_TOKEN, MAIN_MODEL_ID, VISION_MODEL_ID, bedrock_url
+from app.config import BEARER_TOKEN, MAIN_MODEL_ID, VISION_MODEL_ID, bedrock_url, STORAGE_PATH
 
 
 async def _call_model(
@@ -33,7 +34,6 @@ async def _call_model(
         "inferenceConfig": {
             "maxTokens": max_tokens,
             "temperature": temperature,
-            "topP": 0.9,
         },
     }
     if system_prompt:
@@ -104,3 +104,71 @@ async def call_vision(image_bytes: bytes, prompt: str, max_tokens: int = 400):
 def call_vision_sync(image_bytes: bytes, prompt: str, max_tokens: int = 400):
     """Synchronous wrapper for vision."""
     return asyncio.run(call_vision(image_bytes, prompt, max_tokens))
+
+
+def generate_image(prompt: str, seed: int = 0) -> str:
+    """Generate an image using Stable Diffusion 3 on AWS Bedrock.
+
+    Args:
+        prompt: Detailed description of the image to generate
+        seed: Random seed for reproducibility
+
+    Returns:
+        Path to saved generated image
+    """
+    if not BEARER_TOKEN:
+        raise RuntimeError("AWS_BEARER_TOKEN_BEDROCK is not set in .env")
+
+    # Use Stable Diffusion 3 model on Bedrock
+    model_id = "stability.stable-diffusion-3-large-v1:0"
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {BEARER_TOKEN}",
+    }
+
+    from urllib.parse import quote
+    url = f"https://bedrock-runtime.us-west-2.amazonaws.com/model/{quote(model_id, safe='')}/invoke"
+
+    body = {
+        "prompt": prompt,
+        "cfg_scale": 10.0,
+        "seed": seed,
+        "steps": 50,
+        "width": 1024,
+        "height": 1024,
+    }
+
+    try:
+        response = httpx.post(url, json=body, headers=headers, timeout=120)
+
+        if response.status_code != 200:
+            print(f"Image generation failed: {response.status_code} - {response.text}")
+            return None
+
+        # Parse response
+        result = response.json()
+
+        # Extract base64 image
+        if "images" in result and len(result["images"]) > 0:
+            image_base64 = result["images"][0]
+
+            # Decode and save
+            image_bytes = base64.b64decode(image_base64)
+
+            # Save to Generated_Diagrams
+            os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
+            import time
+            timestamp = int(time.time() * 1000)
+            output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_image_{timestamp}.png")
+
+            with open(output_path, "wb") as f:
+                f.write(image_bytes)
+
+            return output_path
+
+        return None
+
+    except Exception as e:
+        print(f"Image generation error: {e}")
+        return None
