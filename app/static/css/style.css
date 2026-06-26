@@ -322,6 +322,12 @@ body {
     color: var(--accent);
 }
 
+.feature-card small {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-style: italic;
+}
+
 /* Messages */
 .messages {
     display: flex;
@@ -335,7 +341,6 @@ body {
     border-radius: 18px;
     font-size: 14px;
     line-height: 1.6;
-    white-space: pre-wrap;
     word-wrap: break-word;
     animation: fadeIn 0.3s ease-in;
 }
@@ -352,6 +357,7 @@ body {
 }
 
 .message.user {
+    white-space: pre-wrap;
     align-self: flex-end;
     background: var(--accent);
     color: white;
@@ -364,6 +370,68 @@ body {
     border: 1px solid var(--border);
     border-radius: 4px 18px 18px 18px;
     color: var(--text);
+}
+
+.message.assistant h2,
+.message.assistant h3,
+.message.assistant h4 {
+    margin: 8px 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.message.assistant pre {
+    background: #1e1e1e;
+    color: #d4d4d4;
+    padding: 10px 12px;
+    border-radius: 8px;
+    overflow-x: auto;
+    margin: 8px 0;
+    font-size: 12px;
+}
+
+.message.assistant code {
+    background: rgba(0,0,0,0.06);
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+.message.assistant pre code {
+    background: none;
+    padding: 0;
+}
+
+.message.assistant ul,
+.message.assistant ol {
+    margin: 6px 0;
+    padding-left: 20px;
+}
+
+.message.assistant table {
+    border-collapse: collapse;
+    margin: 8px 0;
+    font-size: 13px;
+    width: 100%;
+}
+
+.message.assistant th,
+.message.assistant td {
+    border: 1px solid var(--border);
+    padding: 6px 10px;
+    text-align: left;
+}
+
+.message.assistant th {
+    background: rgba(0,0,0,0.04);
+    font-weight: 600;
+}
+
+.message.assistant .diagram-container,
+.message.assistant svg {
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 8px 0;
 }
 
 .message.system {
@@ -638,6 +706,160 @@ body {
 
 .file-item button:hover {
     transform: scale(1.2);
+}
+
+/* Modal Tabs */
+.modal-tabs {
+    display: flex;
+    gap: 8px;
+    padding: 12px 24px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.modal-tab {
+    padding: 10px 16px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: all 0.2s;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.modal-tab:hover {
+    color: var(--text);
+}
+
+.modal-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+}
+
+.tab-content {
+    display: none;
+}
+
+.tab-content.active {
+    display: block;
+}
+
+.modal-large {
+    max-width: 900px;
+}
+
+/* Gallery */
+.gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+    padding: 12px 0;
+}
+
+.gallery-item {
+    position: relative;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: all 0.2s;
+    aspect-ratio: 1;
+}
+
+.gallery-item:hover {
+    border-color: var(--accent);
+    box-shadow: 0 4px 12px rgba(31, 113, 244, 0.2);
+    transform: translateY(-2px);
+}
+
+.gallery-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.gallery-item-label {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: linear-gradient(to top, rgba(0,0,0,0.8), transparent);
+    color: white;
+    padding: 8px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gallery-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0,0,0,0.9);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2000;
+}
+
+.gallery-modal-content {
+    position: relative;
+    max-width: 90vw;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+}
+
+.gallery-modal-image {
+    max-width: 100%;
+    max-height: 80vh;
+    object-fit: contain;
+    border-radius: 8px;
+}
+
+.gallery-modal-label {
+    color: white;
+    text-align: center;
+    margin-top: 12px;
+    font-size: 14px;
+}
+
+.gallery-modal-close {
+    position: absolute;
+    top: -40px;
+    right: 0;
+    background: white;
+    border: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #000;
+    font-size: 18px;
+    transition: all 0.2s;
+}
+
+.gallery-modal-close:hover {
+    transform: scale(1.1);
+}
+
+.loading {
+    text-align: center;
+    color: var(--text-muted);
+    padding: 40px 20px;
+    font-size: 14px;
 }
 
 /* Scrollbar */

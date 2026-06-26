@@ -16,13 +16,13 @@ engine = ChatEngine()
 app_state = {"ready": False, "status": "Initializing..."}
 
 
-def init_index():
+def init_index(force=False):
     """Background task: build the FAISS index on startup."""
     def status_cb(msg):
         app_state["status"] = msg
 
     try:
-        db = build_index(status_callback=status_cb)
+        db = build_index(status_callback=status_cb, force=force)
         engine.set_db(db)
         app_state["ready"] = True
         app_state["status"] = "Ready"
@@ -98,7 +98,7 @@ def upload_file():
     target_path = os.path.join(STORAGE_PATH, dept, filename)
     file.save(target_path)
 
-    # Re-index in background
+    # Re-index in background (incremental - only processes new/changed files)
     app_state["ready"] = False
     app_state["status"] = "Re-indexing..."
     threading.Thread(target=init_index, daemon=True).start()
@@ -118,12 +118,32 @@ def delete_file():
     filepath = os.path.join(STORAGE_PATH, dept, filename)
     if os.path.exists(filepath):
         os.remove(filepath)
+        # File removed requires full rebuild (can't remove vectors from FAISS easily)
         app_state["ready"] = False
         app_state["status"] = "Re-indexing..."
-        threading.Thread(target=init_index, daemon=True).start()
+        threading.Thread(target=init_index, args=(True,), daemon=True).start()
         return jsonify({"success": True})
 
     return jsonify({"error": "File not found"}), 404
+
+
+@bp.route("/api/images")
+def list_images():
+    """List all PDF page images available."""
+    visuals_dir = os.path.join(STORAGE_PATH, "Visual_Assets")
+    images = []
+
+    if os.path.exists(visuals_dir):
+        for filename in sorted(os.listdir(visuals_dir)):
+            if filename.endswith('.png'):
+                filepath = os.path.join(visuals_dir, filename)
+                images.append({
+                    "filename": filename,
+                    "path": filepath,
+                    "url": f"/api/image?path={filepath}"
+                })
+
+    return jsonify({"images": images, "count": len(images)})
 
 
 @bp.route("/api/image")

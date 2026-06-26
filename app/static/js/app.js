@@ -4,6 +4,7 @@ let currentMode = "Enterprise";
 let currentDept = "All";
 let currentFile = null;
 let isReady = false;
+let availableImages = [];
 
 // --- Status Polling ---
 function pollStatus() {
@@ -177,10 +178,37 @@ function scrollToBottom() {
 }
 
 function formatMarkdown(text) {
-    return text
-        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-        .replace(/\*(.+?)\*/g, "<em>$1</em>")
-        .replace(/\n/g, "<br>");
+    // If the response contains HTML tags, render them directly
+    if (/<[a-z][\s\S]*>/i.test(text)) {
+        // Wrap loose text lines in paragraphs but preserve HTML blocks
+        return text;
+    }
+
+    // Handle code blocks (```...```)
+    text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, function(_, lang, code) {
+        return `<pre><code class="${lang}">${code.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code></pre>`;
+    });
+
+    // Handle inline code
+    text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+    // Handle headings
+    text = text.replace(/^### (.+)$/gm, '<h4>$1</h4>');
+    text = text.replace(/^## (.+)$/gm, '<h3>$1</h3>');
+    text = text.replace(/^# (.+)$/gm, '<h2>$1</h2>');
+
+    // Handle bold and italic
+    text = text.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/\*(.+?)\*/g, "<em>$1</em>");
+
+    // Handle unordered lists
+    text = text.replace(/^[-*] (.+)$/gm, '<li>$1</li>');
+    text = text.replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
+
+    // Handle line breaks (but not inside pre/code blocks)
+    text = text.replace(/\n/g, "<br>");
+
+    return text;
 }
 
 // --- Document Hub ---
@@ -241,6 +269,74 @@ function resizeTextarea() {
     const textarea = document.getElementById("userInput");
     textarea.style.height = "auto";
     textarea.style.height = Math.min(textarea.scrollHeight, 120) + "px";
+}
+
+// Tab switching
+function switchTab(tab) {
+    document.querySelectorAll(".modal-tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
+
+    event.target.closest(".modal-tab").classList.add("active");
+    document.getElementById(tab + "Tab").classList.add("active");
+
+    if (tab === "gallery") {
+        loadGallery();
+    }
+}
+
+// Load and display gallery
+function loadGallery() {
+    const gallery = document.getElementById("galleryGrid");
+    gallery.innerHTML = '<div class="loading">Loading images...</div>';
+
+    fetch("/api/images")
+        .then(r => r.json())
+        .then(data => {
+            if (data.count === 0) {
+                gallery.innerHTML = '<div class="loading">No images available</div>';
+                return;
+            }
+
+            gallery.innerHTML = "";
+            data.images.forEach(img => {
+                const item = document.createElement("div");
+                item.className = "gallery-item";
+                item.onclick = () => openImageModal(img);
+
+                const image = document.createElement("img");
+                image.src = img.url;
+                image.alt = img.filename;
+                item.appendChild(image);
+
+                const label = document.createElement("div");
+                label.className = "gallery-item-label";
+                label.textContent = img.filename.replace(/DLP on Cluster_Technical data\.pdf_page_/, "Page ").replace(".png", "");
+                item.appendChild(label);
+
+                gallery.appendChild(item);
+            });
+        })
+        .catch(err => {
+            gallery.innerHTML = '<div class="loading">Error loading images</div>';
+            console.error(err);
+        });
+}
+
+// Modal for viewing full-size images
+function openImageModal(img) {
+    const modal = document.createElement("div");
+    modal.className = "gallery-modal";
+    modal.innerHTML = `
+        <div class="gallery-modal-content">
+            <button class="gallery-modal-close" onclick="this.closest('.gallery-modal').remove()">×</button>
+            <img src="${img.url}" alt="${img.filename}" class="gallery-modal-image">
+            <div class="gallery-modal-label">${img.filename}</div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    modal.onclick = (e) => {
+        if (e.target === modal) modal.remove();
+    };
 }
 
 // File upload handler
