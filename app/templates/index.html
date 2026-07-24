@@ -3,130 +3,146 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SUPRABOT - Enterprise Assistant</title>
+    <title>SUPRABOT</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
-    <!-- Header -->
-    <header class="header">
-        <div class="header-left">
-            <div class="logo-container">
-                <i class="fas fa-robot logo-icon"></i>
-                <div>
-                    <h1 class="logo">SUPRABOT</h1>
-                    <span class="subtitle">Enterprise Knowledge Assistant</span>
-                </div>
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <div class="brand">
+                <i class="fas fa-robot brand-icon"></i>
+                <span class="brand-name">SUPRABOT</span>
             </div>
+            <button class="new-chat-btn" onclick="createNewChat()" title="New chat">
+                <i class="fas fa-plus"></i> New chat
+            </button>
         </div>
-        <div class="header-right">
-            <div class="status-indicator" id="statusIndicator">
+        <div class="sidebar-modes">
+            <button class="sidebar-mode-btn" id="imageGenBtn" onclick="toggleImageGenMode()">
+                <i class="fas fa-palette"></i> Image Studio
+            </button>
+            <button class="sidebar-mode-btn" id="misraBtn" onclick="toggleMisraMode()">
+                <i class="fas fa-shield-alt"></i> MISRA Check
+            </button>
+            <button class="sidebar-mode-btn" id="quickFileBtn" onclick="triggerQuickFile()">
+                <i class="fas fa-bolt"></i> Quick File Q&A
+            </button>
+            <input type="file" id="quickFileInput" accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.pptx" style="display:none">
+        </div>
+        <div class="sidebar-chats" id="chatList">
+            <!-- Chat history items load here -->
+        </div>
+        <div class="sidebar-footer">
+            <div class="status-pill" id="statusPill">
                 <span class="status-dot"></span>
-                <span class="status-text" id="statusText">Initializing...</span>
+                <span id="statusText">Initializing...</span>
             </div>
-            <button class="mode-btn" id="modeBtn" onclick="toggleMode()">
-                <i class="fas fa-shield"></i> Enterprise
-            </button>
-            <button class="btn btn-icon" onclick="openDocHub()" title="Document Manager">
-                <i class="fas fa-folder-open"></i>
-            </button>
         </div>
-    </header>
+    </aside>
 
-    <!-- Main Content -->
-    <main class="main-content">
-        <!-- Scope Bar -->
-        <div class="scope-bar" id="scopeBar">
-            <i class="fas fa-filter"></i>
-            <span id="scopeText">Scope: All Documents</span>
-            <button class="btn-icon-small" id="resetScopeBtn" onclick="resetScope()" style="display:none" title="Reset scope">
-                <i class="fas fa-times"></i>
+    <!-- Main Area -->
+    <main class="main">
+        <!-- Top Bar -->
+        <header class="topbar">
+            <button class="topbar-btn sidebar-toggle" onclick="toggleSidebar()" title="Toggle sidebar">
+                <i class="fas fa-bars"></i>
             </button>
-        </div>
+            <div class="topbar-center"></div>
+            <div class="topbar-right">
+                <div class="scope-chip" id="scopeChip" style="display:none">
+                    <i class="fas fa-filter"></i>
+                    <span id="scopeLabel">All</span>
+                    <button onclick="resetScope()"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="attachment-chip" id="attachmentChip" style="display:none">
+                    <i class="fas fa-paperclip"></i>
+                    <span id="attachmentLabel"></span>
+                    <button onclick="removeAttachment()"><i class="fas fa-times"></i></button>
+                </div>
+                <button class="topbar-btn doc-hub-btn" onclick="openDocHub()" title="Document Manager">
+                    <i class="fas fa-folder-plus"></i>
+                </button>
+            </div>
+        </header>
 
-        <!-- Chat Area -->
-        <div class="chat-area" id="chatArea">
-            <div class="welcome-screen" id="welcomeScreen">
-                <div class="welcome-content">
-                    <i class="fas fa-diagram-project welcome-icon"></i>
-                    <h2>Architecture Diagram Assistant</h2>
-                    <p>Find architecture diagrams in your PDFs, then ask AI to modify them.</p>
-                    <div class="features">
-                        <div class="feature-card">
-                            <i class="fas fa-search"></i>
-                            <div>Find Diagrams</div>
-                            <small>"Show TCU architecture"</small>
-                        </div>
-                        <div class="feature-card">
-                            <i class="fas fa-pen-ruler"></i>
-                            <div>Modify Designs</div>
-                            <small>"Add GPS module"</small>
-                        </div>
-                        <div class="feature-card">
-                            <i class="fas fa-eye"></i>
-                            <div>Vision-Powered</div>
-                            <small>Reads diagrams from PDFs</small>
-                        </div>
+        <!-- Chat Content -->
+        <div class="chat-container" id="chatContainer">
+            <!-- Welcome Screen -->
+            <div class="welcome" id="welcomeScreen">
+                <div class="welcome-inner">
+                    <h1 class="welcome-title" id="welcomeTitle">Hello there</h1>
+                    <p class="welcome-sub" id="welcomeSub">I have access to all your uploaded documents. Ask me anything.</p>
+                    <div class="suggestions" id="suggestionsContainer">
+                        <button class="suggestion-chip" onclick="useSuggestion('Summarize all uploaded documents')">
+                            <i class="fas fa-file-alt"></i>
+                            <span>Summarize all documents</span>
+                        </button>
+                        <button class="suggestion-chip" onclick="useSuggestion('Show me the system architecture diagram')">
+                            <i class="fas fa-diagram-project"></i>
+                            <span>Show architecture diagram</span>
+                        </button>
+                        <button class="suggestion-chip" onclick="useSuggestion('Retrieve images from the documents')">
+                            <i class="fas fa-image"></i>
+                            <span>Retrieve document images</span>
+                        </button>
+                        <button class="suggestion-chip" onclick="useSuggestion('What files are uploaded?')">
+                            <i class="fas fa-folder-open"></i>
+                            <span>List all documents</span>
+                        </button>
                     </div>
                 </div>
             </div>
+
+            <!-- Messages -->
             <div class="messages" id="messages"></div>
         </div>
 
         <!-- Input Area -->
-        <div class="input-area">
-            <textarea id="userInput" placeholder="Search for a diagram or ask to modify... (Enter to send)"
-                      autocomplete="off"></textarea>
-            <button class="send-btn" id="sendBtn" onclick="sendMessage()" title="Send message (Enter)">
-                <i class="fas fa-paper-plane"></i>
-            </button>
+        <div class="input-wrapper">
+            <div class="input-box">
+                <button class="attach-btn" onclick="document.getElementById('attachInput').click()" title="Attach file for checking">
+                    <i class="fas fa-paperclip"></i>
+                </button>
+                <input type="file" id="attachInput" accept=".pdf,.pptx,.docx,.txt,.md,.json,.csv,.xlsx,.xls,.c,.h,.py,.js" style="display:none">
+                <textarea id="userInput" placeholder="Ask SUPRABOT anything about your documents..." rows="1"></textarea>
+                <button class="send-btn" id="sendBtn" onclick="sendMessage()" title="Send">
+                    <i class="fas fa-arrow-up"></i>
+                </button>
+            </div>
+            <div class="input-hint">SUPRABOT has access to all uploaded files. Attach a file to check it against standards.</div>
         </div>
     </main>
 
     <!-- Document Hub Modal -->
-    <div class="modal" id="docModal" style="display:none">
-        <div class="modal-overlay" onclick="closeDocHub()"></div>
-        <div class="modal-content modal-large">
+    <div class="modal-overlay" id="docModal" style="display:none" onclick="closeDocHub()">
+        <div class="modal-box" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h2><i class="fas fa-folder-open"></i> Document Manager</h2>
-                <button class="btn-icon-small" onclick="closeDocHub()" title="Close">
-                    <i class="fas fa-times"></i>
-                </button>
+                <button class="modal-close" onclick="closeDocHub()"><i class="fas fa-times"></i></button>
             </div>
             <div class="modal-tabs">
-                <button class="modal-tab active" onclick="switchTab('files')">
-                    <i class="fas fa-file"></i> Files
+                <button class="tab active" data-tab="files" onclick="switchTab('files')">
+                    <i class="fas fa-file"></i> All Files
                 </button>
-                <button class="modal-tab" onclick="switchTab('gallery')">
+                <button class="tab" data-tab="gallery" onclick="switchTab('gallery')">
                     <i class="fas fa-images"></i> Gallery
                 </button>
             </div>
             <div class="modal-body">
-                <div id="filesTab" class="tab-content active">
-                    <div class="dept-selector-group">
-                        <label for="deptSelect">Department</label>
-                        <select id="deptSelect" onchange="loadFiles()">
-                            <option value="AI">AI & Machine Learning</option>
-                            <option value="Electronics">Electronics</option>
-                            <option value="Mechanical">Mechanical Engineering</option>
-                            <option value="General">General</option>
-                        </select>
-                    </div>
-                    <div class="upload-area">
-                        <input type="file" id="fileInput" accept=".pdf,.pptx,.docx,.txt,.md,.json,.csv" style="display:none">
-                        <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+                <div id="filesTab" class="tab-panel active">
+                    <div class="upload-row">
+                        <input type="file" id="fileInput" accept=".pdf,.pptx,.docx,.txt,.md,.json,.csv,.xlsx,.xls" style="display:none">
+                        <button class="btn-primary" onclick="document.getElementById('fileInput').click()">
                             <i class="fas fa-cloud-upload-alt"></i> Upload Document
                         </button>
-                        <button class="btn btn-secondary" onclick="lockScope()">
-                            <i class="fas fa-lock"></i> Lock Scope
-                        </button>
+                        <span class="upload-hint">Supports: PDF, PPTX, DOCX, TXT, Excel, CSV</span>
                     </div>
                     <div class="file-list" id="fileList"></div>
                 </div>
-                <div id="galleryTab" class="tab-content" style="display:none">
-                    <div class="gallery-grid" id="galleryGrid">
-                        <div class="loading">Loading images...</div>
-                    </div>
+                <div id="galleryTab" class="tab-panel">
+                    <div class="gallery-grid" id="galleryGrid"></div>
                 </div>
             </div>
         </div>

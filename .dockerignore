@@ -1,0 +1,64 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Python
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info
+dist
+build
+.pytest_cache
+.tox
+*.egg
+
+# Virtual Environments
+venv
+env
+ENV
+billion
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment files (use .env at runtime)
+.env
+.env.local
+.env.*.local
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Documentation
+*.md
+README.md
+DOCKER_README.md
+
+# Test files
+tests/
+test_*.py
+
+# Misc
+*.log
+.claude
+node_modules
+npm-debug.log
+yarn-error.log
+
+# Local development
+main.py
+*.sqlite
+*.db
+local_storage/
+.claude/

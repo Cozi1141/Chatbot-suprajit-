@@ -1,4 +1,4 @@
-"""Handles reading documents (PDF, PPTX, DOCX, TXT) and building the FAISS index."""
+"""Handles reading documents (PDF, PPTX, DOCX, TXT, Excel, CSV) and building the FAISS index."""
 
 import os
 import json
@@ -15,7 +15,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 
-from app.config import STORAGE_PATH, DEPARTMENTS
+from app.config import STORAGE_PATH, DEPARTMENTS, DOCUMENTS_DIR
 from app.bedrock_client import call_vision_sync
 
 # OCR for image-heavy PDFs
@@ -24,19 +24,34 @@ try:
     OCR_AVAILABLE = True
 except ImportError:
     OCR_AVAILABLE = False
-    print("⚠️  PaddleOCR not installed - image-heavy PDFs will extract less text")
+    print("Warning: PaddleOCR not installed - image-heavy PDFs will extract less text")
+
+# Excel support
+try:
+    import openpyxl
+    EXCEL_AVAILABLE = True
+except ImportError:
+    EXCEL_AVAILABLE = False
+    print("Warning: openpyxl not installed - Excel files won't be processed")
+
+import csv
 
 FAISS_INDEX_DIR = os.path.join(STORAGE_PATH, "faiss_index")
 FILE_MANIFEST_PATH = os.path.join(STORAGE_PATH, "file_manifest.json")
+CHUNKS_CACHE_PATH = os.path.join(STORAGE_PATH, "chunks_cache.json")
 
 
 def ensure_storage_dirs():
     """Create all required storage directories."""
-    for dept in DEPARTMENTS:
-        os.makedirs(os.path.join(STORAGE_PATH, dept), exist_ok=True)
+    # Flat documents directory
+    os.makedirs(os.path.join(STORAGE_PATH, DOCUMENTS_DIR), exist_ok=True)
     os.makedirs(os.path.join(STORAGE_PATH, "Visual_Assets"), exist_ok=True)
     os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
+    os.makedirs(os.path.join(STORAGE_PATH, "Attachments"), exist_ok=True)
     os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
+    # Legacy department dirs for migration
+    for dept in DEPARTMENTS:
+        os.makedirs(os.path.join(STORAGE_PATH, dept), exist_ok=True)
 
 
 def _file_fingerprint(filepath):
@@ -47,8 +62,16 @@ def _file_fingerprint(filepath):
 
 
 def _compute_current_manifest():
-    """Scan all department folders and compute fingerprints for every file."""
+    """Scan the documents folder and legacy dept folders, compute fingerprints."""
     manifest = {}
+    # Main documents folder
+    docs_path = os.path.join(STORAGE_PATH, DOCUMENTS_DIR)
+    if os.path.exists(docs_path):
+        for filename in os.listdir(docs_path):
+            filepath = os.path.join(docs_path, filename)
+            if os.path.isfile(filepath):
+                manifest[filepath] = _file_fingerprint(filepath)
+    # Legacy department folders
     for dept in DEPARTMENTS:
         dept_path = os.path.join(STORAGE_PATH, dept)
         if not os.path.exists(dept_path):
@@ -138,7 +161,7 @@ def vision_cache_key(filepath, page_num):
 
 
 def extract_text_with_ocr(img_path) -> str:
-    """Extract text from image using PaddleOCR (works for image-heavy PDFs)."""
+    """Extract text from image using PaddleOCR."""
     if not OCR_AVAILABLE:
         return ""
     try:
@@ -191,6 +214,120 @@ def describe_page_with_vision(img_path, filename, page_num) -> str:
         return ""
 
 
+def _load_excel_file(filepath, filename):
+    """Load Excel (.xlsx, .xls) file into Document objects with sheet/row awareness."""
+    docs = []
+    if not EXCEL_AVAILABLE:
+        print(f"Skipping {filename}: openpyxl not installed")
+        return docs
+
+    try:
+        wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            rows = list(ws.iter_rows(values_only=True))
+            if not rows:
+                continue
+
+            # First row as headers
+            headers = [str(cell) if cell is not None else f"Col{i}" for i, cell in enumerate(rows[0])]
+
+            # Process in chunks of 20 rows for better retrieval granularity
+            chunk_size = 20
+            for chunk_start in range(1, len(rows), chunk_size):
+                chunk_rows = rows[chunk_start:chunk_start + chunk_size]
+                chunk_text_parts = []
+                chunk_text_parts.append(f"Sheet: {sheet_name}")
+                chunk_text_parts.append(f"Columns: {', '.join(headers)}")
+                chunk_text_parts.append(f"Rows {chunk_start + 1} to {chunk_start + len(chunk_rows)}:")
+                chunk_text_parts.append("")
+
+                for row_idx, row in enumerate(chunk_rows):
+                    row_parts = []
+                    for col_idx, cell in enumerate(row):
+                        if cell is not None:
+                            header = headers[col_idx] if col_idx < len(headers) else f"Col{col_idx}"
+                            row_parts.append(f"{header}: {cell}")
+                    if row_parts:
+                        chunk_text_parts.append(f"  Row {chunk_start + row_idx + 1}: {' | '.join(row_parts)}")
+
+                chunk_text = "\n".join(chunk_text_parts)
+                docs.append(Document(
+                    page_content=chunk_text,
+                    metadata={
+                        "filename": filename,
+                        "filepath": filepath,
+                        "page_number": chunk_start,
+                        "total_pages": len(rows) - 1,
+                        "sheet_name": sheet_name,
+                        "headers": headers,
+                        "file_type": "excel",
+                    },
+                ))
+        wb.close()
+    except Exception as e:
+        print(f"Error loading Excel file {filename}: {e}")
+
+    return docs
+
+
+def _load_csv_file(filepath, filename):
+    """Load CSV file into Document objects."""
+    docs = []
+    try:
+        with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+            # Detect delimiter
+            sample = f.read(4096)
+            f.seek(0)
+            try:
+                dialect = csv.Sniffer().sniff(sample)
+                reader = csv.reader(f, dialect)
+            except csv.Error:
+                reader = csv.reader(f)
+
+            rows = list(reader)
+            if not rows:
+                return docs
+
+            headers = rows[0]
+
+            # Process in chunks
+            chunk_size = 20
+            for chunk_start in range(1, len(rows), chunk_size):
+                chunk_rows = rows[chunk_start:chunk_start + chunk_size]
+                chunk_text_parts = []
+                chunk_text_parts.append(f"File: {filename}")
+                chunk_text_parts.append(f"Columns: {', '.join(headers)}")
+                chunk_text_parts.append(f"Rows {chunk_start + 1} to {chunk_start + len(chunk_rows)}:")
+                chunk_text_parts.append("")
+
+                for row_idx, row in enumerate(chunk_rows):
+                    row_parts = []
+                    for col_idx, cell in enumerate(row):
+                        if cell and cell.strip():
+                            header = headers[col_idx] if col_idx < len(headers) else f"Col{col_idx}"
+                            row_parts.append(f"{header}: {cell.strip()}")
+                    if row_parts:
+                        chunk_text_parts.append(f"  Row {chunk_start + row_idx + 1}: {' | '.join(row_parts)}")
+
+                chunk_text = "\n".join(chunk_text_parts)
+                docs.append(Document(
+                    page_content=chunk_text,
+                    metadata={
+                        "filename": filename,
+                        "filepath": filepath,
+                        "page_number": chunk_start,
+                        "total_pages": len(rows) - 1,
+                        "headers": headers,
+                        "file_type": "csv",
+                    },
+                ))
+    except Exception as e:
+        print(f"Error loading CSV file {filename}: {e}")
+
+    return docs
+
+
 def _load_files(file_paths, status_callback=None):
     """Load documents from a list of file paths. Returns list of Document objects."""
     def status(msg):
@@ -204,13 +341,6 @@ def _load_files(file_paths, status_callback=None):
 
     for filepath in file_paths:
         filename = os.path.basename(filepath)
-        # Determine department from path
-        dept = "General"
-        for d in DEPARTMENTS:
-            if os.path.join(STORAGE_PATH, d) in filepath:
-                dept = d
-                break
-
         ext = os.path.splitext(filename)[1].lower()
 
         try:
@@ -226,7 +356,6 @@ def _load_files(file_paths, status_callback=None):
                     img_path = os.path.join(visuals_dir, img_filename)
                     pix.save(img_path)
 
-                    # If PDF text extraction failed, try OCR on the image
                     if not page_text and OCR_AVAILABLE:
                         status(f"Extracting text via OCR: {filename} page {page_idx + 1}...")
                         ocr_text = extract_text_with_ocr(img_path)
@@ -246,25 +375,24 @@ def _load_files(file_paths, status_callback=None):
 
                     if not page_text:
                         page_text = f"[Page {page_idx + 1} of {filename} - no extractable text]"
-                    if visual_desc:
-                        combined = page_text + "\n\n[VISUAL ANALYSIS]\n" + visual_desc
-                    else:
-                        combined = page_text
 
+                    # Only embed actual document text into FAISS — vision
+                    # descriptions are stored in metadata for image retrieval
+                    # but NOT in page_content to avoid polluting text search
+                    # (e.g. "architecture" in vision desc matching datasheet pages)
                     all_docs.append(Document(
-                        page_content=combined,
+                        page_content=page_text,
                         metadata={
                             "filename": filename,
                             "filepath": filepath,
-                            "department": dept,
                             "page_number": page_idx + 1,
                             "total_pages": len(doc),
                             "img": img_path,
                             "visual_description": visual_desc,
                             "has_diagram": any(
                                 k in visual_desc.lower()
-                                for k in ("diagram", "block", "flowchart")
-                            ),
+                                for k in ("diagram", "block", "flowchart", "schematic", "circuit")
+                            ) if visual_desc else False,
                         },
                     ))
                 doc.close()
@@ -282,7 +410,6 @@ def _load_files(file_paths, status_callback=None):
                         metadata={
                             "filename": filename,
                             "filepath": filepath,
-                            "department": dept,
                             "page_number": slide_idx + 1,
                             "total_pages": len(prs.slides),
                         },
@@ -294,10 +421,21 @@ def _load_files(file_paths, status_callback=None):
                     d.metadata.update({
                         "filename": filename,
                         "filepath": filepath,
-                        "department": dept,
                         "page_number": 1,
                     })
                     all_docs.append(d)
+
+            elif ext in (".xlsx", ".xls"):
+                excel_docs = _load_excel_file(filepath, filename)
+                all_docs.extend(excel_docs)
+                if excel_docs:
+                    status(f"Loaded {filename}: {len(excel_docs)} chunks from spreadsheet")
+
+            elif ext == ".csv":
+                csv_docs = _load_csv_file(filepath, filename)
+                all_docs.extend(csv_docs)
+                if csv_docs:
+                    status(f"Loaded {filename}: {len(csv_docs)} chunks from CSV")
 
             else:
                 loader = TextLoader(filepath, encoding="utf-8", autodetect_encoding=True)
@@ -305,7 +443,6 @@ def _load_files(file_paths, status_callback=None):
                     d.metadata.update({
                         "filename": filename,
                         "filepath": filepath,
-                        "department": dept,
                         "page_number": 1,
                     })
                     all_docs.append(d)
@@ -317,27 +454,35 @@ def _load_files(file_paths, status_callback=None):
     return all_docs
 
 
+class BGEEmbeddings(HuggingFaceEmbeddings):
+    """HuggingFaceEmbeddings subclass that prepends BGE query instruction.
+    BGE models need asymmetric retrieval: queries get a prefix, documents don't."""
+
+    query_instruction: str = "Represent this sentence for searching relevant passages: "
+
+    def embed_query(self, text: str) -> list[float]:
+        return super().embed_query(self.query_instruction + text)
+
+
 def _get_embeddings():
-    """Return a shared embeddings instance.
-
-    Uses EMBEDDING_MODEL from config.py - configurable via EMBEDDING_MODEL env var.
-    Default: BAAI/bge-large-en-v1.5 (best-in-class for English RAG)
-    - Superior semantic understanding for retrieval
-    - 1024 dimensions for high-quality embeddings
-    - Top performance on MTEB benchmark
-    - Optimized for document-query retrieval
-
-    To use a different model, set EMBEDDING_MODEL in .env:
-      EMBEDDING_MODEL=BAAI/bge-m3  # Multilingual
-      EMBEDDING_MODEL=sentence-transformers/all-mpnet-base-v2  # Balanced
-    """
+    """Return a shared embeddings instance."""
     if not hasattr(_get_embeddings, "_instance"):
         from app.config import EMBEDDING_MODEL
-        _get_embeddings._instance = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL,
-            model_kwargs={"trust_remote_code": True},
-            encode_kwargs={"normalize_embeddings": True},
-        )
+        encode_kwargs = {"normalize_embeddings": True}
+        model_kwargs = {"trust_remote_code": True}
+
+        if "bge" in EMBEDDING_MODEL.lower():
+            _get_embeddings._instance = BGEEmbeddings(
+                model_name=EMBEDDING_MODEL,
+                model_kwargs=model_kwargs,
+                encode_kwargs=encode_kwargs,
+            )
+        else:
+            _get_embeddings._instance = HuggingFaceEmbeddings(
+                model_name=EMBEDDING_MODEL,
+                model_kwargs=model_kwargs,
+                encode_kwargs=encode_kwargs,
+            )
     return _get_embeddings._instance
 
 
@@ -345,17 +490,43 @@ def _get_changed_files():
     """Return list of files that are new or modified since last index."""
     saved = _load_saved_manifest()
     if saved is None:
-        return None  # No manifest = full rebuild needed
+        return None
     current = _compute_current_manifest()
     changed = []
     for filepath, fingerprint in current.items():
         if filepath not in saved or saved[filepath] != fingerprint:
             changed.append(filepath)
-    # Also check for removed files
     for filepath in saved:
         if filepath not in current:
-            return None  # File removed = full rebuild needed
+            return None
     return changed
+
+
+def get_all_document_files():
+    """Get all files from the documents folder and legacy dept folders."""
+    all_files = []
+    # Main documents dir
+    docs_path = os.path.join(STORAGE_PATH, DOCUMENTS_DIR)
+    if os.path.exists(docs_path):
+        for filename in os.listdir(docs_path):
+            filepath = os.path.join(docs_path, filename)
+            if os.path.isfile(filepath):
+                all_files.append(filepath)
+    # Legacy department folders
+    for dept in DEPARTMENTS:
+        dept_path = os.path.join(STORAGE_PATH, dept)
+        if not os.path.exists(dept_path):
+            continue
+        for filename in os.listdir(dept_path):
+            filepath = os.path.join(dept_path, filename)
+            if os.path.isfile(filepath):
+                all_files.append(filepath)
+    return all_files
+
+
+def load_attachment(filepath, status_callback=None):
+    """Load a single attachment file and return its documents (not added to index)."""
+    return _load_files([filepath], status_callback=status_callback)
 
 
 def build_index(status_callback=None, force=False):
@@ -371,7 +542,6 @@ def build_index(status_callback=None, force=False):
 
     ensure_storage_dirs()
 
-    # Try incremental update: only index changed files and merge into existing index
     if not force:
         changed_files = _get_changed_files()
         if changed_files is not None and len(changed_files) == 0:
@@ -382,36 +552,12 @@ def build_index(status_callback=None, force=False):
                 return db
             status("Cache invalid, rebuilding...")
         elif changed_files is not None and len(changed_files) > 0:
-            status(f"Incremental update: {len(changed_files)} file(s) changed...")
-            existing_db = _load_cached_index()
-            if existing_db:
-                new_docs = _load_files(changed_files, status_callback=status)
-                if new_docs:
-                    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=200)
-                    chunks = splitter.split_documents(new_docs)
-                    status(f"Adding {len(chunks)} new chunks to index...")
-                    existing_db.add_documents(chunks)
-                    _save_index(existing_db)
-                    _save_manifest(_compute_current_manifest())
-                    status("Index ready.")
-                    return existing_db
-                else:
-                    _save_manifest(_compute_current_manifest())
-                    status("Index ready (no extractable content in new files).")
-                    return existing_db
-            status("No existing index, doing full build...")
+            # Files changed — do a full rebuild so BM25 cache stays in sync
+            status(f"{len(changed_files)} file(s) changed — rebuilding index...")
+            force = True  # fall through to full rebuild
 
-    # Full rebuild: scan all department folders
-    all_files = []
-    for dept in DEPARTMENTS:
-        dept_path = os.path.join(STORAGE_PATH, dept)
-        if not os.path.exists(dept_path):
-            continue
-        for filename in os.listdir(dept_path):
-            filepath = os.path.join(dept_path, filename)
-            if os.path.isfile(filepath):
-                all_files.append(filepath)
-
+    # Full rebuild
+    all_files = get_all_document_files()
     all_docs = _load_files(all_files, status_callback=status)
 
     if not all_docs:
@@ -419,9 +565,15 @@ def build_index(status_callback=None, force=False):
         _save_manifest(_compute_current_manifest())
         return None
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=200)
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1500, chunk_overlap=300,
+        separators=["\n\n", "\n", ". ", "; ", ", ", " "],
+    )
     chunks = splitter.split_documents(all_docs)
     status(f"Indexed {len(all_docs)} pages into {len(chunks)} chunks.")
+
+    # Save chunks for BM25 retriever (needs raw text at runtime)
+    _save_chunks_cache(chunks)
 
     status("Building FAISS embeddings...")
     db = FAISS.from_documents(chunks, _get_embeddings())
@@ -432,3 +584,31 @@ def build_index(status_callback=None, force=False):
 
     status("Index ready.")
     return db
+
+
+def _save_chunks_cache(chunks):
+    """Save chunk texts + metadata so BM25 can be built at runtime without re-parsing."""
+    cache = []
+    for doc in chunks:
+        cache.append({
+            "text": doc.page_content,
+            "metadata": {k: v for k, v in doc.metadata.items() if isinstance(v, (str, int, float, bool, type(None)))},
+        })
+    try:
+        with open(CHUNKS_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+    except Exception as e:
+        print(f"Warning: Could not save chunks cache: {e}")
+
+
+def load_chunks_cache():
+    """Load cached chunks for BM25. Returns list of Document objects."""
+    if not os.path.exists(CHUNKS_CACHE_PATH):
+        return None
+    try:
+        with open(CHUNKS_CACHE_PATH, "r", encoding="utf-8") as f:
+            cache = json.load(f)
+        return [Document(page_content=item["text"], metadata=item.get("metadata", {})) for item in cache]
+    except Exception as e:
+        print(f"Warning: Could not load chunks cache: {e}")
+        return None

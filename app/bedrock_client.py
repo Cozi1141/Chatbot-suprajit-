@@ -6,7 +6,7 @@ import asyncio
 import httpx
 import os
 
-from app.config import BEARER_TOKEN, MAIN_MODEL_ID, VISION_MODEL_ID, bedrock_url, STORAGE_PATH
+from app.config import BEARER_TOKEN, MAIN_MODEL_ID, VISION_MODEL_ID, bedrock_url, STORAGE_PATH, HF_TOKEN
 
 
 async def _call_model(
@@ -107,7 +107,7 @@ def call_vision_sync(image_bytes: bytes, prompt: str, max_tokens: int = 400):
 
 
 def generate_image(prompt: str, seed: int = 0) -> str:
-    """Generate an image using AWS Bedrock (Stable Diffusion or Titan Image Generator).
+    """Generate an image using Hugging Face Inference API (Stable Diffusion 3 Medium).
 
     Args:
         prompt: Detailed description of the image to generate
@@ -116,69 +116,50 @@ def generate_image(prompt: str, seed: int = 0) -> str:
     Returns:
         Path to saved generated image
     """
-    if not BEARER_TOKEN:
-        raise RuntimeError("AWS_BEARER_TOKEN_BEDROCK is not set in .env")
+    if not HF_TOKEN:
+        raise RuntimeError("HF_TOKEN is not set in .env")
 
-    print(f"\n🎨 Generating image via AWS Bedrock...")
+    print(f"\n🎨 Generating image via Hugging Face (Stable Diffusion 3 Medium)...")
     print(f"📝 Prompt: {prompt[:80]}...")
 
-    # Use Stable Diffusion 3 on Bedrock (best quality)
-    model_id = "stability.stable-diffusion-3-large-v1:0"
-
-    from urllib.parse import quote
-    url = f"https://bedrock-runtime.us-west-2.amazonaws.com/model/{quote(model_id, safe='')}/invoke"
+    url = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-3-medium-diffusers"
 
     headers = {
+        "Authorization": f"Bearer {HF_TOKEN}",
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {BEARER_TOKEN}",
     }
 
-    # Prepare request body for Bedrock
     body = {
-        "prompt": prompt,
-        "cfg_scale": 7.5,
-        "seed": seed,
-        "steps": 50,
-        "width": 1024,
-        "height": 1024,
+        "inputs": prompt,
     }
+    if seed:
+        body["parameters"] = {"seed": seed}
 
     try:
-        print("⏳ Calling AWS Bedrock for image generation...")
+        print("⏳ Calling Hugging Face Inference API...")
         response = httpx.post(url, json=body, headers=headers, timeout=180)
 
         if response.status_code != 200:
-            print(f"❌ Bedrock error: {response.status_code}")
-            print(f"Response: {response.text[:200]}")
+            print(f"❌ HF Inference error: {response.status_code}")
+            print(f"Response: {response.text[:300]}")
             return None
 
-        result = response.json()
+        image_bytes = response.content
 
-        # Extract base64 image from response
-        if "images" in result and len(result["images"]) > 0:
-            image_base64 = result["images"][0]
+        os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
+        import time
+        timestamp = int(time.time() * 1000)
+        output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
 
-            # Decode base64 to bytes
-            image_bytes = base64.b64decode(image_base64)
+        with open(output_path, "wb") as f:
+            f.write(image_bytes)
 
-            # Save image
-            os.makedirs(os.path.join(STORAGE_PATH, "Generated_Diagrams"), exist_ok=True)
-            import time
-            timestamp = int(time.time() * 1000)
-            output_path = os.path.join(STORAGE_PATH, "Generated_Diagrams", f"generated_{timestamp}.png")
-
-            with open(output_path, "wb") as f:
-                f.write(image_bytes)
-
-            print(f"✅ Image generated successfully via Bedrock!")
-            print(f"📁 Saved to: {output_path}")
-            return output_path
-        else:
-            print(f"❌ No image in response: {result}")
-            return None
+        print(f"✅ Image generated successfully!")
+        print(f"📁 Saved to: {output_path}")
+        return output_path
 
     except Exception as e:
-        print(f"❌ Bedrock image generation error: {e}")
+        print(f"❌ Image generation error: {e}")
         return None
 
 

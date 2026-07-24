@@ -1,0 +1,48 @@
+version: '3.8'
+
+services:
+  suprabot:
+    build: .
+    container_name: suprabot-app
+    ports:
+      - "5000:5000"
+    environment:
+      # AWS Bedrock Configuration
+      AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK}
+      BEDROCK_REGION: ${BEDROCK_REGION:-us-west-2}
+
+      # Model IDs for Claude models
+      MAIN_MODEL_ID: ${MAIN_MODEL_ID:-us.anthropic.claude-sonnet-4-5-20250929-v1:0}
+      VISION_MODEL_ID: ${VISION_MODEL_ID:-us.anthropic.claude-sonnet-4-5-20250929-v1:0}
+
+      # Application Configuration
+      STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      SECRET_KEY: ${SECRET_KEY:-suprabot-secret-key-change-in-production}
+
+    volumes:
+      # Mount storage directory for persistent document storage
+      - suprabot_storage:/app/storage
+      # Mount FAISS index cache
+      - suprabot_cache:/app/storage/faiss_index
+
+    restart: unless-stopped
+
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+        reservations:
+          cpus: '1'
+          memory: 2G
+
+volumes:
+  suprabot_storage:
+    driver: local
+  suprabot_cache:
+    driver: local
+
+networks:
+  default:
+    name: suprabot-network

@@ -6,6 +6,7 @@ langchain-huggingface
 langchain-text-splitters
 langchain-core
 faiss-cpu
+rank-bm25
 pymupdf
 python-pptx
 docx2txt
@@ -13,3 +14,4 @@ Pillow
 graphviz
 pytesseract
 paddleocr
+openpyxl
